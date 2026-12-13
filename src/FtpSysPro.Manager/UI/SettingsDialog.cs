@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Net.Mail;
 using System.Windows.Forms;
 using FtpSysPro.Core.Config;
 using FtpSysPro.Core.Ipc;
@@ -12,6 +13,12 @@ namespace FtpSysPro.Manager.UI
     {
         private readonly AppSettings _settings;
         private readonly PipeClient _pipeClient;
+        private readonly string _originalSmtpPasswordProtected;
+        private bool _smtpPasswordModified;
+        private bool _isLoading;
+
+        private Font _uiFont;
+        private Font _boldFont;
 
         private ComboBox cboLanguage;
         private NumericUpDown numMaxConcurrent;
@@ -21,6 +28,7 @@ namespace FtpSysPro.Manager.UI
         private CheckBox chkMinimizeOnClose;
 
         // SMTP
+        private GroupBox grpSmtp;
         private CheckBox chkSmtpEnabled;
         private TextBox txtSmtpHost;
         private NumericUpDown numSmtpPort;
@@ -36,7 +44,8 @@ namespace FtpSysPro.Manager.UI
 
         public SettingsDialog(AppSettings settings, PipeClient pipeClient)
         {
-            _settings = settings ?? new AppSettings();
+            _settings = settings != null ? settings.Clone() : new AppSettings();
+            _originalSmtpPasswordProtected = _settings.Smtp?.PasswordProtected ?? string.Empty;
             _pipeClient = pipeClient;
 
             InitializeComponents();
@@ -45,13 +54,16 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponents()
         {
+            _uiFont = new Font("Segoe UI", 9F);
+            _boldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
+
             Text = Strings.AppName + " - " + Strings.Settings;
-            Size = new Size(620, 530);
+            Size = new Size(650, 560);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            Font = new Font("Segoe UI", 9F);
+            Font = _uiFont;
 
             var tabControl = new TabControl { Dock = DockStyle.Fill };
 
@@ -66,8 +78,8 @@ namespace FtpSysPro.Manager.UI
             };
             cboLanguage = new ComboBox
             {
-                Location = new Point(250, 17),
-                Width = 180,
+                Location = new Point(260, 17),
+                Width = 200,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             cboLanguage.Items.AddRange(new object[] { "English (Default)", "Tiếng Việt" });
@@ -81,7 +93,7 @@ namespace FtpSysPro.Manager.UI
             };
             numMaxConcurrent = new NumericUpDown
             {
-                Location = new Point(250, 58),
+                Location = new Point(260, 58),
                 Width = 80,
                 Minimum = 1,
                 Maximum = 10,
@@ -96,7 +108,7 @@ namespace FtpSysPro.Manager.UI
             };
             numKeepLogsDays = new NumericUpDown
             {
-                Location = new Point(250, 98),
+                Location = new Point(260, 98),
                 Width = 80,
                 Minimum = 1,
                 Maximum = 365,
@@ -108,7 +120,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.SettingStartWithWindows,
                 Location = new Point(15, 140),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _boldFont
             };
 
             chkStartMinimized = new CheckBox
@@ -149,47 +161,82 @@ namespace FtpSysPro.Manager.UI
                 AutoSize = true
             };
 
-            var grp = new GroupBox
+            grpSmtp = new GroupBox
             {
                 Text = Strings.IsVi ? "Cấu hình máy chủ gửi thư SMTP" : "SMTP Server Configuration",
                 Location = new Point(15, 45),
-                Size = new Size(560, 290)
+                Size = new Size(590, 350)
             };
 
             var lblHost = new Label { Text = Strings.IsVi ? "Máy chủ SMTP:" : "SMTP Host:", Location = new Point(15, 28), AutoSize = true };
-            txtSmtpHost = new TextBox { Location = new Point(180, 25), Width = 230 };
-            var lblPort = new Label { Text = Strings.FtpPort, Location = new Point(420, 28), AutoSize = true };
-            numSmtpPort = new NumericUpDown { Location = new Point(475, 25), Width = 65, Minimum = 1, Maximum = 65535, Value = 587 };
+            txtSmtpHost = new TextBox { Location = new Point(205, 25), Width = 230 };
+            var lblPort = new Label { Text = Strings.FtpPort, Location = new Point(445, 28), AutoSize = true };
+            numSmtpPort = new NumericUpDown { Location = new Point(500, 25), Width = 70, Minimum = 1, Maximum = 65535, Value = 587 };
 
+            // Stack SSL and STARTTLS vertically so labels never overlap or clip at high DPI
             chkSmtpSsl = new CheckBox
             {
                 Text = Strings.IsVi ? "SSL trực tiếp (Cổng 465)" : "Direct SSL (Port 465)",
-                Location = new Point(180, 60),
+                Location = new Point(205, 58),
                 AutoSize = true
             };
             chkSmtpStartTls = new CheckBox
             {
                 Text = Strings.IsVi ? "STARTTLS (Khuyến nghị - Cổng 587)" : "STARTTLS (Recommended - Port 587)",
-                Location = new Point(320, 60),
+                Location = new Point(205, 84),
                 AutoSize = true,
                 Checked = true
             };
 
-            var lblUser = new Label { Text = Strings.Username, Location = new Point(15, 95), AutoSize = true };
-            txtSmtpUser = new TextBox { Location = new Point(180, 92), Width = 280 };
+            chkSmtpSsl.CheckedChanged += (s, e) =>
+            {
+                if (_isLoading) return;
+                if (chkSmtpSsl.Checked)
+                {
+                    chkSmtpStartTls.Checked = false;
+                    if (numSmtpPort.Value == 587 || numSmtpPort.Value == 25) numSmtpPort.Value = 465;
+                }
+            };
+            chkSmtpStartTls.CheckedChanged += (s, e) =>
+            {
+                if (_isLoading) return;
+                if (chkSmtpStartTls.Checked)
+                {
+                    chkSmtpSsl.Checked = false;
+                    if (numSmtpPort.Value == 465 || numSmtpPort.Value == 25) numSmtpPort.Value = 587;
+                }
+            };
 
-            var lblPass = new Label { Text = Strings.Password, Location = new Point(15, 130), AutoSize = true };
-            txtSmtpPass = new TextBox { Location = new Point(180, 127), Width = 280, UseSystemPasswordChar = true };
+            var lblUser = new Label { Text = Strings.Username, Location = new Point(15, 120), AutoSize = true };
+            txtSmtpUser = new TextBox { Location = new Point(205, 117), Width = 365 };
 
-            var lblFrom = new Label { Text = Strings.IsVi ? "Địa chỉ email gửi (From):" : "Sender Email Address (From):", Location = new Point(15, 165), AutoSize = true };
-            txtSmtpFrom = new TextBox { Location = new Point(180, 162), Width = 280 };
+            var lblPass = new Label { Text = Strings.Password, Location = new Point(15, 155), AutoSize = true };
+            txtSmtpPass = new TextBox { Location = new Point(205, 152), Width = 365, UseSystemPasswordChar = true };
+            txtSmtpPass.TextChanged += (s, e) => { if (!_isLoading) _smtpPasswordModified = true; };
 
-            var lblDisplayName = new Label { Text = Strings.IsVi ? "Tên hiển thị người gửi:" : "Sender Display Name:", Location = new Point(15, 200), AutoSize = true };
-            txtSmtpDisplayName = new TextBox { Location = new Point(180, 197), Width = 280, Text = "FtpSysPro Enterprise Backup" };
+            var lblFrom = new Label { Text = Strings.IsVi ? "Email người gửi (From):" : "Sender Email (From):", Location = new Point(15, 190), AutoSize = true };
+            txtSmtpFrom = new TextBox { Location = new Point(205, 187), Width = 365 };
 
-            btnTestEmail = new Button { Text = Strings.SendTestEmail + "...", Location = new Point(180, 240), Size = new Size(160, 30) };
+            var lblDisplayName = new Label { Text = Strings.IsVi ? "Tên hiển thị người gửi:" : "Sender Display Name:", Location = new Point(15, 225), AutoSize = true };
+            txtSmtpDisplayName = new TextBox { Location = new Point(205, 222), Width = 365, Text = new SmtpSettings().FromDisplayName };
+
+            btnTestEmail = new Button { Text = Strings.SendTestEmail + "...", Location = new Point(205, 270), Size = new Size(180, 32) };
             btnTestEmail.Click += async (s, e) =>
             {
+                if (!ValidateSmtp(out var validationErr))
+                {
+                    MessageBox.Show(this, validationErr, Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                if (_pipeClient == null)
+                {
+                    MessageBox.Show(this,
+                        Strings.IsVi ? "Không thể gửi thử vì chưa kết nối dịch vụ." : "Cannot test email because service client is unavailable.",
+                        Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
                 var recipient = PromptForEmail(this,
                     Strings.IsVi ? "Nhập địa chỉ email nhận báo cáo thử nghiệm:" : "Enter recipient email address for test message:",
                     Strings.IsVi ? "Gửi email kiểm tra hệ thống" : "Send Test Email",
@@ -208,6 +255,8 @@ namespace FtpSysPro.Manager.UI
                         PayloadJson = Newtonsoft.Json.JsonConvert.SerializeObject(req)
                     });
 
+                    if (IsDisposed || Disposing) return;
+
                     if (resp != null && resp.Success)
                     {
                         MessageBox.Show(this,
@@ -218,13 +267,14 @@ namespace FtpSysPro.Manager.UI
                     else
                     {
                         MessageBox.Show(this,
-                            (Strings.IsVi ? "Gửi email thử nghiệm thất bại: " : "Failed to send test email: ") + resp?.ErrorMessage,
+                            (Strings.IsVi ? "Gửi email thử nghiệm thất bại: " : "Failed to send test email: ") + (resp?.ErrorMessage ?? "Unknown error"),
                             Strings.IsVi ? "Lỗi kết nối SMTP" : "SMTP Error",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                 }
                 catch (Exception ex)
                 {
+                    if (IsDisposed || Disposing) return;
                     MessageBox.Show(this,
                         (Strings.IsVi ? "Lỗi: " : "Error: ") + ex.Message,
                         Strings.IsVi ? "Lỗi kết nối" : "Connection Error",
@@ -232,14 +282,17 @@ namespace FtpSysPro.Manager.UI
                 }
                 finally
                 {
-                    btnTestEmail.Enabled = true;
-                    btnTestEmail.Text = Strings.SendTestEmail + "...";
+                    if (!IsDisposed && !Disposing)
+                    {
+                        btnTestEmail.Enabled = true;
+                        btnTestEmail.Text = Strings.SendTestEmail + "...";
+                    }
                 }
             };
 
-            chkSmtpEnabled.CheckedChanged += (s, e) => grp.Enabled = chkSmtpEnabled.Checked;
+            chkSmtpEnabled.CheckedChanged += (s, e) => grpSmtp.Enabled = chkSmtpEnabled.Checked;
 
-            grp.Controls.AddRange(new Control[] {
+            grpSmtp.Controls.AddRange(new Control[] {
                 lblHost, txtSmtpHost, lblPort, numSmtpPort,
                 chkSmtpSsl, chkSmtpStartTls,
                 lblUser, txtSmtpUser, lblPass, txtSmtpPass,
@@ -247,17 +300,38 @@ namespace FtpSysPro.Manager.UI
                 btnTestEmail
             });
 
-            pageSmtp.Controls.AddRange(new Control[] { chkSmtpEnabled, grp });
+            pageSmtp.Controls.AddRange(new Control[] { chkSmtpEnabled, grpSmtp });
 
             tabControl.TabPages.Add(pageGeneral);
             tabControl.TabPages.Add(pageSmtp);
 
-            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 48 };
-            var btnOk = new Button { Text = "💾 " + Strings.Save, DialogResult = DialogResult.OK, Location = new Point(410, 10), Size = new Size(95, 30), BackColor = Color.FromArgb(0, 120, 215), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font(Font, FontStyle.Bold) };
-            var btnCancel = new Button { Text = Strings.Cancel, DialogResult = DialogResult.Cancel, Location = new Point(515, 10), Size = new Size(80, 30) };
+            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 50 };
+            var btnOk = new Button
+            {
+                Text = "💾 " + Strings.Save,
+                Location = new Point(435, 10),
+                Size = new Size(100, 30),
+                BackColor = Color.FromArgb(0, 120, 215),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = _boldFont
+            };
+            var btnCancel = new Button
+            {
+                Text = Strings.Cancel,
+                DialogResult = DialogResult.Cancel,
+                Location = new Point(545, 10),
+                Size = new Size(80, 30)
+            };
 
             btnOk.Click += (s, e) =>
             {
+                if (chkSmtpEnabled.Checked && !ValidateSmtp(out var err))
+                {
+                    MessageBox.Show(this, err, Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
                 SaveData();
                 DialogResult = DialogResult.OK;
                 Close();
@@ -273,39 +347,104 @@ namespace FtpSysPro.Manager.UI
             CancelButton = btnCancel;
         }
 
+        private static decimal ClampNumeric(int value, NumericUpDown control)
+        {
+            if (value < (int)control.Minimum) return control.Minimum;
+            if (value > (int)control.Maximum) return control.Maximum;
+            return value;
+        }
+
         private void LoadData()
         {
-            cboLanguage.SelectedIndex = string.Equals(_settings.Language, "vi", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-            numMaxConcurrent.Value = Math.Max(1, _settings.MaxConcurrentJobs);
-            numKeepLogsDays.Value = Math.Max(1, _settings.KeepLogsDays);
-            chkStartWithWindows.Checked = _settings.StartWithWindows;
-            chkStartMinimized.Checked = _settings.StartMinimizedToTray;
-            chkStartMinimized.Enabled = chkStartWithWindows.Checked;
-            chkMinimizeOnClose.Checked = _settings.MinimizeToTrayOnClose;
+            _isLoading = true;
+            try
+            {
+                cboLanguage.SelectedIndex = !string.IsNullOrWhiteSpace(_settings.Language) &&
+                                            _settings.Language.Trim().StartsWith("vi", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                numMaxConcurrent.Value = ClampNumeric(_settings.MaxConcurrentJobs, numMaxConcurrent);
+                numKeepLogsDays.Value = ClampNumeric(_settings.KeepLogsDays, numKeepLogsDays);
+                chkStartWithWindows.Checked = _settings.StartWithWindows;
+                chkStartMinimized.Checked = _settings.StartMinimizedToTray;
+                chkStartMinimized.Enabled = chkStartWithWindows.Checked;
+                chkMinimizeOnClose.Checked = _settings.MinimizeToTrayOnClose;
 
-            var smtp = _settings.Smtp ?? new SmtpSettings();
-            chkSmtpEnabled.Checked = smtp.Enabled;
-            txtSmtpHost.Text = smtp.Host;
-            numSmtpPort.Value = smtp.Port > 0 ? smtp.Port : 587;
-            chkSmtpSsl.Checked = smtp.UseSsl;
-            chkSmtpStartTls.Checked = smtp.UseStartTls;
-            txtSmtpUser.Text = smtp.Username;
-            txtSmtpPass.Text = SecretProtector.Unprotect(smtp.PasswordProtected);
-            txtSmtpFrom.Text = smtp.FromAddress;
-            txtSmtpDisplayName.Text = smtp.FromDisplayName;
+                var smtp = _settings.Smtp ?? new SmtpSettings();
+                chkSmtpEnabled.Checked = smtp.Enabled;
+                grpSmtp.Enabled = smtp.Enabled;
+                txtSmtpHost.Text = smtp.Host ?? string.Empty;
+                numSmtpPort.Value = ClampNumeric(smtp.Port > 0 ? smtp.Port : 587, numSmtpPort);
+                chkSmtpSsl.Checked = smtp.UseSsl;
+                chkSmtpStartTls.Checked = !smtp.UseSsl && smtp.UseStartTls;
+                txtSmtpUser.Text = smtp.Username ?? string.Empty;
+
+                if (SecretProtector.TryUnprotect(smtp.PasswordProtected, out var plainSmtpPass, out _))
+                {
+                    txtSmtpPass.Text = plainSmtpPass;
+                }
+                else
+                {
+                    txtSmtpPass.Text = string.Empty;
+                }
+                _smtpPasswordModified = false;
+
+                txtSmtpFrom.Text = smtp.FromAddress ?? string.Empty;
+                txtSmtpDisplayName.Text = smtp.FromDisplayName ?? new SmtpSettings().FromDisplayName;
+            }
+            finally
+            {
+                _isLoading = false;
+            }
+        }
+
+        private bool ValidateSmtp(out string errorMessage)
+        {
+            errorMessage = null;
+            if (string.IsNullOrWhiteSpace(txtSmtpHost.Text))
+            {
+                errorMessage = Strings.IsVi ? "Vui lòng nhập địa chỉ máy chủ SMTP." : "Please enter the SMTP host address.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(txtSmtpFrom.Text))
+            {
+                errorMessage = Strings.IsVi ? "Vui lòng nhập địa chỉ email gửi (From)." : "Please enter the sender email address (From).";
+                return false;
+            }
+
+            try
+            {
+                var _ = new MailAddress(txtSmtpFrom.Text.Trim());
+            }
+            catch
+            {
+                errorMessage = Strings.IsVi ? "Địa chỉ email gửi (From) không hợp lệ." : "Sender email address (From) is invalid.";
+                return false;
+            }
+
+            if (chkSmtpSsl.Checked && chkSmtpStartTls.Checked)
+            {
+                errorMessage = Strings.IsVi ? "Chỉ được chọn một trong hai: SSL trực tiếp hoặc STARTTLS." : "Select either Direct SSL or STARTTLS, not both.";
+                return false;
+            }
+
+            return true;
         }
 
         private SmtpSettings GetSmtpSettingsFromUi()
         {
+            string passwordProtected = (!_smtpPasswordModified && !string.IsNullOrEmpty(_originalSmtpPasswordProtected))
+                ? _originalSmtpPasswordProtected
+                : SecretProtector.Protect(txtSmtpPass.Text);
+
             return new SmtpSettings
             {
                 Enabled = chkSmtpEnabled.Checked,
                 Host = txtSmtpHost.Text.Trim(),
                 Port = (int)numSmtpPort.Value,
                 UseSsl = chkSmtpSsl.Checked,
-                UseStartTls = chkSmtpStartTls.Checked,
+                UseStartTls = chkSmtpStartTls.Checked && !chkSmtpSsl.Checked,
                 Username = txtSmtpUser.Text.Trim(),
-                PasswordProtected = SecretProtector.Protect(txtSmtpPass.Text),
+                PasswordProtected = passwordProtected,
                 FromAddress = txtSmtpFrom.Text.Trim(),
                 FromDisplayName = txtSmtpDisplayName.Text.Trim()
             };
@@ -320,15 +459,21 @@ namespace FtpSysPro.Manager.UI
             _settings.StartMinimizedToTray = chkStartMinimized.Checked;
             _settings.MinimizeToTrayOnClose = chkMinimizeOnClose.Checked;
             _settings.Smtp = GetSmtpSettingsFromUi();
+        }
 
-            // Apply Windows startup setting via Registry
-            Utils.StartupHelper.SetRunAtStartup(_settings.StartWithWindows, _settings.StartMinimizedToTray);
-
-            Strings.SetLanguage(_settings.Language);
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _uiFont?.Dispose();
+                _boldFont?.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         private static string PromptForEmail(IWin32Window owner, string prompt, string title, string defaultResponse)
         {
+            using (var dlgFont = new Font("Segoe UI", 9F))
             using (var form = new Form
             {
                 Text = title,
@@ -338,7 +483,7 @@ namespace FtpSysPro.Manager.UI
                 StartPosition = FormStartPosition.CenterParent,
                 MaximizeBox = false,
                 MinimizeBox = false,
-                Font = new Font("Segoe UI", 9F)
+                Font = dlgFont
             })
             {
                 var lbl = new Label { Left = 20, Top = 15, Text = prompt, AutoSize = true };

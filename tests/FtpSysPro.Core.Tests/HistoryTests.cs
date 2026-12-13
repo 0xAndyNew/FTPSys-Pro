@@ -237,9 +237,10 @@ namespace FtpSysPro.Core.Tests
             var jobName = "FinanceRestore";
             var setId = "Finance_20261114_FULL";
             var target = @"C:\RestoreTarget";
+            var fixedUtc = new DateTime(2026, 11, 14, 10, 30, 0, DateTimeKind.Utc);
 
-            _store.AppendRestoreLog("INF", "Bắt đầu phục hồi bản sao lưu", jobId, jobName, setId, target);
-            _store.AppendRestoreLog("INF", "Phục hồi thành công 25 tệp", jobId, jobName, setId, target);
+            _store.AppendRestoreLog("INF", "Bắt đầu phục hồi bản sao lưu", jobId, jobName, setId, target, fixedUtc);
+            _store.AppendRestoreLog("INF", "Phục hồi thành công 25 tệp", jobId, jobName, setId, target, fixedUtc.AddSeconds(5));
 
             var logContent = _store.ReadRestoreLog();
             Assert.Contains("[RESTORE]", logContent);
@@ -247,8 +248,8 @@ namespace FtpSysPro.Core.Tests
             Assert.Contains(target, logContent);
             Assert.Contains("Phục hồi thành công 25 tệp", logContent);
 
-            // Verify restore log has timestamp and is isolated from Job backup logs
-            Assert.Contains(DateTime.Now.ToString("yyyy-MM-dd"), logContent);
+            // Verify restore log has deterministic timestamp and is isolated from Job backup logs
+            Assert.Contains(fixedUtc.ToLocalTime().ToString("yyyy-MM-dd"), logContent);
             Assert.False(File.Exists(_store.GetJobLogFilePath(jobId)));
         }
     }

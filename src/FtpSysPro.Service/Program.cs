@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Configuration.Install;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Principal;
 using System.ServiceProcess;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,10 +24,17 @@ namespace FtpSysPro.Service
         public const string ServiceNameConst = "FtpSysProService";
         public const string DisplayNameConst = "FtpSysPro Backup Service";
 
+        private static readonly JsonSerializerSettings ReplaceCollectionSettings = new JsonSerializerSettings
+        {
+            ObjectCreationHandling = ObjectCreationHandling.Replace
+        };
+
         private ConfigStore _configStore;
         private JobRunner _runner;
         private SchedulerHost _scheduler;
         private PipeServer _pipeServer;
+        private CancellationTokenSource _serviceStopCts;
+        private int _stopped;
 
         public FtpSysProWindowsService()
         {
@@ -39,33 +48,41 @@ namespace FtpSysPro.Service
         {
             OnStart(args);
             Console.WriteLine("FtpSysPro Service is running in console mode. Press Ctrl+C to exit.");
-            var resetEvent = new ManualResetEvent(false);
-            Console.CancelKeyPress += (s, e) =>
+            using (var resetEvent = new ManualResetEvent(false))
             {
-                e.Cancel = true;
-                resetEvent.Set();
-            };
-            resetEvent.WaitOne();
+                Console.CancelKeyPress += (s, e) =>
+                {
+                    e.Cancel = true;
+                    resetEvent.Set();
+                };
+                resetEvent.WaitOne();
+            }
             OnStop();
         }
 
         protected override void OnStart(string[] args)
         {
+            Interlocked.Exchange(ref _stopped, 0);
             try
             {
                 _configStore = new ConfigStore();
-
-                // Setup Serilog
-                var logFile = Path.Combine(_configStore.LogsDirectory, "service-.log");
-                Log.Logger = new LoggerConfiguration()
-                    .MinimumLevel.Information()
-                    .WriteTo.File(logFile, rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30)
-                    .WriteTo.Console()
-                    .CreateLogger();
-
-                Log.Information("Starting FtpSysPro Windows Service...");
-
                 var cfg = _configStore.LoadConfig();
+                int keepLogDays = Math.Max(1, Math.Min(3650, cfg.Settings?.KeepLogsDays ?? 30));
+
+                var logFile = Path.Combine(_configStore.LogsDirectory, "service-.log");
+                var logCfg = new LoggerConfiguration()
+                    .MinimumLevel.Information()
+                    .WriteTo.File(logFile, rollingInterval: RollingInterval.Day, retainedFileCountLimit: keepLogDays, shared: true);
+
+                if (Environment.UserInteractive)
+                {
+                    logCfg = logCfg.WriteTo.Console();
+                }
+
+                Log.Logger = logCfg.CreateLogger();
+                Log.Information("Starting FtpSysPro Windows Service (64-bit: {Is64Bit})...", Environment.Is64BitProcess);
+
+                _serviceStopCts = new CancellationTokenSource();
                 _runner = new JobRunner(_configStore, cfg.Settings?.MaxConcurrentJobs ?? 2);
                 _scheduler = new SchedulerHost(_configStore, _runner);
                 _scheduler.Start();
@@ -77,79 +94,164 @@ namespace FtpSysPro.Service
             }
             catch (Exception ex)
             {
+                try { _pipeServer?.Dispose(); } catch { }
+                try { _scheduler?.Dispose(); } catch { }
+                try { _serviceStopCts?.Dispose(); } catch { }
                 Log.Fatal(ex, "Failed to start FtpSysPro Windows Service");
+                Log.CloseAndFlush();
                 throw;
             }
         }
 
         protected override void OnStop()
         {
+            if (Interlocked.Exchange(ref _stopped, 1) != 0)
+                return;
+
             Log.Information("Stopping FtpSysPro Windows Service...");
-            try { _pipeServer?.Stop(); } catch { }
+
+            if (!Environment.UserInteractive)
+            {
+                try { RequestAdditionalTime(30000); } catch { }
+            }
+
+            try { _serviceStopCts?.Cancel(); } catch { }
             try { _scheduler?.Stop(); } catch { }
+            try { _pipeServer?.Stop(); } catch { }
+
+            // Gracefully cancel active backup jobs and wait for VSS snapshots / temp files cleanup
+            if (_runner != null)
+            {
+                try
+                {
+                    _runner.CancelAllAndWaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "Error waiting for active jobs to cancel during service stop");
+                }
+            }
+
+            try { _pipeServer?.Dispose(); } catch { }
+            try { _scheduler?.Dispose(); } catch { }
+            try { _serviceStopCts?.Dispose(); } catch { }
+
             Log.Information("FtpSysPro Windows Service stopped.");
             Log.CloseAndFlush();
         }
 
+        protected override void OnShutdown()
+        {
+            Log.Information("OS shutdown detected. Stopping FtpSysPro Windows Service cleanly...");
+            OnStop();
+            base.OnShutdown();
+        }
+
         private async Task<IpcResponse> HandleIpcRequestAsync(IpcMessage msg)
         {
-            if (msg == null) return IpcResponse.Fail("", "Null message");
+            if (msg == null) return IpcResponse.Fail("unknown", "Null message");
+            var msgId = msg.MessageId ?? "unknown";
+            var stopToken = _serviceStopCts?.Token ?? CancellationToken.None;
 
             switch (msg.Action)
             {
                 case IpcActions.Ping:
-                    return IpcResponse.Ok(msg.MessageId, "Pong");
+                    return IpcResponse.Ok(msgId, "Pong");
 
                 case IpcActions.GetConfig:
                     var cfg = _configStore.LoadConfig();
-                    return IpcResponse.Ok(msg.MessageId, cfg);
+                    return IpcResponse.Ok(msgId, cfg);
 
                 case IpcActions.SaveConfig:
-                    var newCfg = JsonConvert.DeserializeObject<AppConfig>(msg.PayloadJson);
+                    if (string.IsNullOrWhiteSpace(msg.PayloadJson))
+                        return IpcResponse.Fail(msgId, "Empty config payload");
+
+                    var newCfg = JsonConvert.DeserializeObject<AppConfig>(msg.PayloadJson, ReplaceCollectionSettings);
+                    if (newCfg == null)
+                        return IpcResponse.Fail(msgId, "Invalid config payload");
+
                     _configStore.SaveConfig(newCfg);
+                    _runner?.UpdateMaxConcurrency(newCfg.Settings?.MaxConcurrentJobs ?? 2);
                     _scheduler?.RefreshNextRunTimes();
-                    return IpcResponse.Ok(msg.MessageId, true);
+                    return IpcResponse.Ok(msgId, true);
 
                 case IpcActions.RunJob:
-                    var runReq = JsonConvert.DeserializeObject<RunJobRequest>(msg.PayloadJson);
-                    var currentCfg = _configStore.LoadConfig();
-                    var jobToRun = currentCfg.Jobs.FirstOrDefault(j => j.Id == runReq.JobId);
-                    if (jobToRun == null)
-                        return IpcResponse.Fail(msg.MessageId, "Job not found: " + runReq.JobId);
+                    if (string.IsNullOrWhiteSpace(msg.PayloadJson))
+                        return IpcResponse.Fail(msgId, "Empty RunJob payload");
 
-                    // Fire and forget, or wait? Run in background and return accepted
-                    _ = Task.Run(() => _runner.RunJobAsync(jobToRun, runReq.BackupType));
-                    return IpcResponse.Ok(msg.MessageId, "Job started");
+                    var runReq = JsonConvert.DeserializeObject<RunJobRequest>(msg.PayloadJson, ReplaceCollectionSettings);
+                    if (runReq == null || string.IsNullOrWhiteSpace(runReq.JobId))
+                        return IpcResponse.Fail(msgId, "Invalid RunJob request");
+
+                    var currentCfg = _configStore.LoadConfig();
+                    var jobToRun = currentCfg.Jobs?.FirstOrDefault(j => j.Id == runReq.JobId);
+                    if (jobToRun == null)
+                        return IpcResponse.Fail(msgId, "Job not found: " + runReq.JobId);
+
+                    if (_runner.IsJobRunning(jobToRun.Id))
+                        return IpcResponse.Fail(msgId, "Job is already running.");
+
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await _runner.RunJobAsync(jobToRun, runReq.BackupType).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Error(ex, "[Job '{JobName}'] Unhandled error running job via IPC", jobToRun.Name);
+                        }
+                    });
+                    return IpcResponse.Ok(msgId, "Job started");
 
                 case IpcActions.StopJob:
+                    if (string.IsNullOrWhiteSpace(msg.PayloadJson))
+                        return IpcResponse.Fail(msgId, "Missing JobId");
+
                     var jobIdToStop = msg.PayloadJson.Trim('"', ' ');
                     var cancelled = _runner.CancelJob(jobIdToStop);
-                    return IpcResponse.Ok(msg.MessageId, cancelled);
+                    return IpcResponse.Ok(msgId, cancelled);
 
                 case IpcActions.TestConnection:
-                    var destCfg = JsonConvert.DeserializeObject<DestinationConfig>(msg.PayloadJson);
+                    if (string.IsNullOrWhiteSpace(msg.PayloadJson))
+                        return IpcResponse.Fail(msgId, "Empty destination config");
+
+                    var destCfg = JsonConvert.DeserializeObject<DestinationConfig>(msg.PayloadJson, ReplaceCollectionSettings);
+                    if (destCfg == null)
+                        return IpcResponse.Fail(msgId, "Invalid destination config");
+
                     using (var dest = BackupEngine.CreateDestination(destCfg))
                     {
-                        var ok = await dest.TestConnectionAsync();
-                        return IpcResponse.Ok(msg.MessageId, ok);
+                        var ok = await dest.TestConnectionAsync(stopToken).ConfigureAwait(false);
+                        return IpcResponse.Ok(msgId, ok);
                     }
 
                 case IpcActions.SendTestEmail:
-                    var emailReq = JsonConvert.DeserializeObject<TestEmailRequest>(msg.PayloadJson);
+                    if (string.IsNullOrWhiteSpace(msg.PayloadJson))
+                        return IpcResponse.Fail(msgId, "Empty email test request");
+
+                    var emailReq = JsonConvert.DeserializeObject<TestEmailRequest>(msg.PayloadJson, ReplaceCollectionSettings);
+                    if (emailReq == null || emailReq.Settings == null || string.IsNullOrWhiteSpace(emailReq.Recipient))
+                        return IpcResponse.Fail(msgId, "Invalid email test request");
+
                     var notifier = new EmailNotifier(emailReq.Settings);
-                    var sent = await notifier.SendTestEmailAsync(emailReq.Recipient);
-                    return IpcResponse.Ok(msg.MessageId, sent);
+                    var sent = await notifier.SendTestEmailAsync(emailReq.Recipient, stopToken).ConfigureAwait(false);
+                    return IpcResponse.Ok(msgId, sent);
+
+                case IpcActions.GetHistory:
+                    var histJobId = string.IsNullOrWhiteSpace(msg.PayloadJson) ? null : msg.PayloadJson.Trim('"', ' ');
+                    var history = _configStore.LoadHistoryRecords(histJobId, 200);
+                    return IpcResponse.Ok(msgId, history);
 
                 case IpcActions.ListBackupSets:
                     var restoreEngine = new RestoreEngine(_configStore);
 
-                    // Support either ListBackupSetsRequest (custom destination or jobId) or legacy plain jobId string
                     ListBackupSetsRequest listReq = null;
                     try
                     {
                         if (!string.IsNullOrWhiteSpace(msg.PayloadJson) && msg.PayloadJson.TrimStart().StartsWith("{"))
                         {
-                            listReq = JsonConvert.DeserializeObject<ListBackupSetsRequest>(msg.PayloadJson);
+                            listReq = JsonConvert.DeserializeObject<ListBackupSetsRequest>(msg.PayloadJson, ReplaceCollectionSettings);
                         }
                     }
                     catch { }
@@ -157,37 +259,52 @@ namespace FtpSysPro.Service
                     if (listReq != null && listReq.CustomDestination != null)
                     {
                         var customSets = await restoreEngine.ListAvailableBackupSetsFromDestinationAsync(
-                            listReq.CustomDestination, listReq.RemoteRoot ?? "");
-                        return IpcResponse.Ok(msg.MessageId, customSets);
+                            listReq.CustomDestination, listReq.RemoteRoot ?? "", stopToken).ConfigureAwait(false);
+                        return IpcResponse.Ok(msgId, customSets);
                     }
 
                     var targetJobId = (listReq != null && !string.IsNullOrEmpty(listReq.JobId))
                         ? listReq.JobId
                         : msg.PayloadJson?.Trim('"', ' ');
 
-                    var configForList = _configStore.LoadConfig();
-                    var jobForList = configForList.Jobs.FirstOrDefault(j => j.Id == targetJobId);
-                    if (jobForList == null)
-                        return IpcResponse.Fail(msg.MessageId, "Job not found");
+                    if (string.IsNullOrWhiteSpace(targetJobId))
+                        return IpcResponse.Fail(msgId, "JobId is required");
 
-                    var sets = await restoreEngine.ListAvailableBackupSetsAsync(jobForList);
-                    return IpcResponse.Ok(msg.MessageId, sets);
+                    var configForList = _configStore.LoadConfig();
+                    var jobForList = configForList.Jobs?.FirstOrDefault(j => j.Id == targetJobId);
+                    if (jobForList == null)
+                        return IpcResponse.Fail(msgId, "Job not found");
+
+                    var sets = await restoreEngine.ListAvailableBackupSetsAsync(jobForList, stopToken).ConfigureAwait(false);
+                    return IpcResponse.Ok(msgId, sets);
 
                 case IpcActions.Restore:
-                    var restoreReq = JsonConvert.DeserializeObject<RestoreRequest>(msg.PayloadJson);
+                    if (string.IsNullOrWhiteSpace(msg.PayloadJson))
+                        return IpcResponse.Fail(msgId, "Empty Restore request");
+
+                    var restoreReq = JsonConvert.DeserializeObject<RestoreRequest>(msg.PayloadJson, ReplaceCollectionSettings);
+                    if (restoreReq == null || string.IsNullOrWhiteSpace(restoreReq.BackupSetId) || string.IsNullOrWhiteSpace(restoreReq.TargetDirectory))
+                        return IpcResponse.Fail(msgId, "Invalid Restore request");
+
+                    var effectiveZipPass = !string.IsNullOrEmpty(restoreReq.ZipPasswordProtected)
+                        ? SecretProtector.Unprotect(restoreReq.ZipPasswordProtected)
+                        : restoreReq.ZipPassword;
+
                     var restoreEng = new RestoreEngine(_configStore);
                     var restoreOpts = new RestoreOptions
                     {
                         TargetDirectory = restoreReq.TargetDirectory,
                         OverwriteExisting = restoreReq.OverwriteExisting,
-                        ZipPassword = restoreReq.ZipPassword,
+                        ZipPassword = effectiveZipPass,
                         SelectedSubFolder = restoreReq.SelectedSubFolder,
                         SelectedSubFolders = restoreReq.SelectedSubFolders ?? new List<string>()
                     };
 
                     var allFilters = restoreOpts.GetAllSubFolderFilters();
                     string subFolderLog = allFilters.Count > 0 ? string.Join(", ", allFilters) : "Toàn bộ";
-                    _configStore.AppendRestoreLog("INF", $"[Service] Bắt đầu phục hồi bản sao lưu '{restoreReq.BackupSetId}' đến '{restoreReq.TargetDirectory}' (Mục: {subFolderLog})", restoreReq.JobId, null, restoreReq.BackupSetId, restoreReq.TargetDirectory);
+                    _configStore.AppendRestoreLog("INF",
+                        $"[Service] Bắt đầu phục hồi bản sao lưu '{restoreReq.BackupSetId}' đến '{restoreReq.TargetDirectory}' (Mục: {subFolderLog})",
+                        restoreReq.JobId, null, restoreReq.BackupSetId, restoreReq.TargetDirectory);
 
                     RestoreResult res;
                     string resJobName = null;
@@ -198,24 +315,28 @@ namespace FtpSysPro.Service
                             restoreReq.RemoteRoot ?? "",
                             restoreReq.BackupSetId,
                             restoreOpts,
-                            restoreReq.ZipPassword);
+                            effectiveZipPass,
+                            null,
+                            stopToken).ConfigureAwait(false);
                     }
                     else
                     {
                         var configForRestore = _configStore.LoadConfig();
-                        var jobForRestore = configForRestore.Jobs.FirstOrDefault(j => j.Id == restoreReq.JobId);
+                        var jobForRestore = configForRestore.Jobs?.FirstOrDefault(j => j.Id == restoreReq.JobId);
                         if (jobForRestore == null)
                         {
                             _configStore.AppendRestoreLog("ERR", $"[Service] Không tìm thấy Job ID '{restoreReq.JobId}' để phục hồi", restoreReq.JobId, null, restoreReq.BackupSetId, restoreReq.TargetDirectory);
-                            return IpcResponse.Fail(msg.MessageId, "Job not found");
+                            return IpcResponse.Fail(msgId, "Job not found");
                         }
                         resJobName = jobForRestore.Name;
-                        res = await restoreEng.RestoreToPointInTimeAsync(jobForRestore, restoreReq.BackupSetId, restoreOpts);
+                        res = await restoreEng.RestoreToPointInTimeAsync(jobForRestore, restoreReq.BackupSetId, restoreOpts, null, stopToken).ConfigureAwait(false);
                     }
 
                     if (res != null && res.Success)
                     {
-                        _configStore.AppendRestoreLog("INF", $"[Service] Phục hồi THÀNH CÔNG: {res.RestoredFiles:N0} tệp ({res.RestoredBytes:N0} bytes). {res.Message}", restoreReq.JobId, resJobName, restoreReq.BackupSetId, restoreReq.TargetDirectory);
+                        _configStore.AppendRestoreLog("INF",
+                            $"[Service] Phục hồi THÀNH CÔNG: {res.RestoredFiles:N0} tệp ({res.RestoredBytes:N0} bytes). {res.Message}",
+                            restoreReq.JobId, resJobName, restoreReq.BackupSetId, restoreReq.TargetDirectory);
                     }
                     else
                     {
@@ -223,7 +344,7 @@ namespace FtpSysPro.Service
                         _configStore.AppendRestoreLog("ERR", $"[Service] Phục hồi THẤT BÀI: {err}", restoreReq.JobId, resJobName, restoreReq.BackupSetId, restoreReq.TargetDirectory);
                     }
 
-                    return IpcResponse.Ok(msg.MessageId, res);
+                    return IpcResponse.Ok(msgId, res);
 
                 case IpcActions.GetRunningJobs:
                     var running = _runner.GetRunningJobIds();
@@ -233,18 +354,31 @@ namespace FtpSysPro.Service
                         var p = _runner.GetProgress(id);
                         if (p != null) progressList.Add(p);
                     }
-                    return IpcResponse.Ok(msg.MessageId, progressList);
+                    return IpcResponse.Ok(msgId, progressList);
 
                 default:
-                    return IpcResponse.Fail(msg.MessageId, "Unknown action: " + msg.Action);
+                    return IpcResponse.Fail(msgId, "Unknown action: " + msg.Action);
             }
         }
     }
 
     internal static class Program
     {
-        private static void Main(string[] args)
+        private static int Main(string[] args)
         {
+            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+            {
+                var ex = e.ExceptionObject as Exception;
+                try { Log.Fatal(ex, "Unhandled AppDomain exception (IsTerminating={IsTerminating})", e.IsTerminating); } catch { }
+                try { Log.CloseAndFlush(); } catch { }
+            };
+
+            TaskScheduler.UnobservedTaskException += (s, e) =>
+            {
+                try { Log.Error(e.Exception, "Unobserved Task exception"); } catch { }
+                e.SetObserved();
+            };
+
             if (args != null && args.Length > 0)
             {
                 var arg = args[0].ToLowerInvariant();
@@ -252,21 +386,124 @@ namespace FtpSysPro.Service
                 {
                     var service = new FtpSysProWindowsService();
                     service.StartConsole(args);
-                    return;
+                    return 0;
                 }
                 if (arg == "--install" || arg == "-i")
                 {
-                    ManagedInstallerClass.InstallHelper(new[] { Assembly.GetExecutingAssembly().Location });
-                    return;
+                    return InstallOrUpdateService();
                 }
                 if (arg == "--uninstall" || arg == "-u")
                 {
-                    ManagedInstallerClass.InstallHelper(new[] { "/u", Assembly.GetExecutingAssembly().Location });
-                    return;
+                    return UninstallService();
                 }
             }
 
             ServiceBase.Run(new FtpSysProWindowsService());
+            return 0;
+        }
+
+        private static bool IsAdministrator()
+        {
+            try
+            {
+                using (var id = WindowsIdentity.GetCurrent())
+                {
+                    return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch { return false; }
+        }
+
+        private static int InstallOrUpdateService()
+        {
+            if (!IsAdministrator())
+            {
+                Console.Error.WriteLine("Administrator privileges are required to install the Windows Service.");
+                return 5;
+            }
+
+            try
+            {
+                var exePath = Assembly.GetExecutingAssembly().Location;
+                var scPath = Path.Combine(Environment.SystemDirectory, "sc.exe");
+                bool exists = ServiceController.GetServices()
+                    .Any(s => string.Equals(s.ServiceName, FtpSysProWindowsService.ServiceNameConst, StringComparison.OrdinalIgnoreCase));
+
+                int code;
+                if (exists)
+                {
+                    code = RunSc(scPath, $"config {FtpSysProWindowsService.ServiceNameConst} binPath= \"\\\"{exePath}\\\"\" start= auto DisplayName= \"{FtpSysProWindowsService.DisplayNameConst}\"");
+                }
+                else
+                {
+                    code = RunSc(scPath, $"create {FtpSysProWindowsService.ServiceNameConst} binPath= \"\\\"{exePath}\\\"\" start= auto DisplayName= \"{FtpSysProWindowsService.DisplayNameConst}\" obj= LocalSystem");
+                }
+
+                if (code != 0)
+                    return code;
+
+                RunSc(scPath, $"description {FtpSysProWindowsService.ServiceNameConst} \"FtpSysPro automated folder backup service with FTP, SFTP and Local support.\"");
+                // Configure automatic service recovery on unexpected crash (restart after 60s)
+                RunSc(scPath, $"failure {FtpSysProWindowsService.ServiceNameConst} reset= 86400 actions= restart/60000/restart/60000/restart/60000");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Failed to install service: " + ex.Message);
+                return 1;
+            }
+        }
+
+        private static int UninstallService()
+        {
+            if (!IsAdministrator())
+            {
+                Console.Error.WriteLine("Administrator privileges are required to uninstall the Windows Service.");
+                return 5;
+            }
+
+            try
+            {
+                var existing = ServiceController.GetServices()
+                    .FirstOrDefault(s => string.Equals(s.ServiceName, FtpSysProWindowsService.ServiceNameConst, StringComparison.OrdinalIgnoreCase));
+
+                if (existing == null)
+                    return 0;
+
+                using (existing)
+                {
+                    if (existing.Status != ServiceControllerStatus.Stopped && existing.Status != ServiceControllerStatus.StopPending)
+                    {
+                        try { existing.Stop(); } catch { }
+                    }
+                    try { existing.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20)); } catch { }
+                }
+
+                var scPath = Path.Combine(Environment.SystemDirectory, "sc.exe");
+                return RunSc(scPath, $"delete {FtpSysProWindowsService.ServiceNameConst}");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Failed to uninstall service: " + ex.Message);
+                return 1;
+            }
+        }
+
+        private static int RunSc(string scPath, string arguments)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = scPath,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using (var p = Process.Start(psi))
+            {
+                if (p == null) return -1;
+                p.WaitForExit(30000);
+                return p.ExitCode;
+            }
         }
     }
 

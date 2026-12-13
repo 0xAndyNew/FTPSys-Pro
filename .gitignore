@@ -4,6 +4,7 @@
 TestResults/
 [Dd]ebug/
 [Rr]elease/
+dist/
 
 ## Visual Studio
 .vs/
@@ -20,4 +21,6 @@ packages/
 *.tmp
 *.bak
 *.log
+*.InstallLog
+*.InstallState
 

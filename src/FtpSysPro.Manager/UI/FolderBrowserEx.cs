@@ -9,60 +9,69 @@ namespace FtpSysPro.Manager.UI
     {
         public static string SelectFolder(IWin32Window owner, string initialPath = null, string title = "Chọn thư mục / Select Folder")
         {
-            // Try Vista+ IFileDialog with FOS_PICKFOLDERS for a modern Windows Explorer experience
             if (Environment.OSVersion.Version.Major >= 6)
             {
+                IFileDialog dialog = null;
+                IShellItem initialItem = null;
+                IShellItem resultItem = null;
+
                 try
                 {
                     var dlg = new FileOpenDialogCustom();
-                    var dialog = (IFileDialog)dlg;
+                    dialog = (IFileDialog)dlg;
 
-                    uint options;
-                    dialog.GetOptions(out options);
+                    dialog.GetOptions(out uint options);
                     dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
                     dialog.SetTitle(title);
 
-                    if (!string.IsNullOrEmpty(initialPath) && Directory.Exists(initialPath))
+                    if (!string.IsNullOrWhiteSpace(initialPath))
                     {
-                        IShellItem item;
-                        SHCreateItemFromParsingName(initialPath, IntPtr.Zero, typeof(IShellItem).GUID, out item);
-                        if (item != null)
+                        var trimmedInit = initialPath.Trim();
+                        // Avoid blocking UI thread with Directory.Exists on potentially unreachable UNC paths
+                        bool isUnc = trimmedInit.StartsWith(@"\\", StringComparison.Ordinal);
+                        try
                         {
-                            dialog.SetFolder(item);
+                            if (isUnc || Directory.Exists(trimmedInit))
+                            {
+                                var normalizedInit = isUnc ? trimmedInit : Path.GetFullPath(trimmedInit);
+                                SHCreateItemFromParsingName(normalizedInit, IntPtr.Zero, typeof(IShellItem).GUID, out initialItem);
+                                if (initialItem != null)
+                                {
+                                    dialog.SetFolder(initialItem);
+                                }
+                            }
+                        }
+                        catch
+                        {
+                            // Invalid initial path should not abort the modern IFileDialog
                         }
                     }
 
                     var hr = dialog.Show(owner != null ? owner.Handle : IntPtr.Zero);
                     if (hr == 0) // S_OK
                     {
-                        IShellItem item = null;
-                        try { dialog.GetResult(out item); } catch { }
-                        if (item == null)
+                        try { dialog.GetResult(out resultItem); } catch { }
+                        if (resultItem == null)
                         {
-                            // If user is inside a root drive (e.g. D:\) without selecting a subfolder, GetFolder gets current folder
-                            try { dialog.GetFolder(out item); } catch { }
+                            try { dialog.GetFolder(out resultItem); } catch { }
                         }
-                        if (item == null)
+                        if (resultItem == null)
                         {
-                            try { dialog.GetCurrentSelection(out item); } catch { }
+                            try { dialog.GetCurrentSelection(out resultItem); } catch { }
                         }
 
-                        if (item != null)
+                        if (resultItem != null)
                         {
                             string path = null;
-                            try { item.GetDisplayName(SIGDN_FILESYSPATH, out path); } catch { }
+                            try { resultItem.GetDisplayName(SIGDN_FILESYSPATH, out path); } catch { }
                             if (string.IsNullOrEmpty(path))
                             {
-                                try { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, out path); } catch { }
+                                try { resultItem.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, out path); } catch { }
                             }
 
                             if (!string.IsNullOrEmpty(path))
                             {
-                                path = NormalizeDrivePath(path);
-                                if (Directory.Exists(path))
-                                {
-                                    return path;
-                                }
+                                return NormalizeDrivePath(path);
                             }
                         }
                     }
@@ -70,7 +79,22 @@ namespace FtpSysPro.Manager.UI
                 }
                 catch
                 {
-                    // Fall back to standard FolderBrowserDialog
+                    // Fall back to standard FolderBrowserDialog only if IFileDialog itself fails
+                }
+                finally
+                {
+                    if (resultItem != null)
+                    {
+                        try { Marshal.FinalReleaseComObject(resultItem); } catch { }
+                    }
+                    if (initialItem != null)
+                    {
+                        try { Marshal.FinalReleaseComObject(initialItem); } catch { }
+                    }
+                    if (dialog != null)
+                    {
+                        try { Marshal.FinalReleaseComObject(dialog); } catch { }
+                    }
                 }
             }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -26,9 +27,10 @@ namespace FtpSysPro.Core.Engine
             var list = new List<string>();
             if (SelectedSubFolders != null && SelectedSubFolders.Count > 0)
             {
+                // Preserve exact folder names (including legal ';' characters) when structured list is provided
                 list.AddRange(SelectedSubFolders.Where(x => !string.IsNullOrWhiteSpace(x)));
             }
-            if (!string.IsNullOrWhiteSpace(SelectedSubFolder))
+            else if (!string.IsNullOrWhiteSpace(SelectedSubFolder))
             {
                 var parts = SelectedSubFolder.Split(new[] { '\r', '\n', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
                 list.AddRange(parts.Where(x => !string.IsNullOrWhiteSpace(x)));
@@ -49,6 +51,14 @@ namespace FtpSysPro.Core.Engine
 
     public class RestoreEngine
     {
+        private static readonly Regex DirSetPattern = new Regex(
+            @"^(.*?)(?:_|^)(\d{8}_\d{6})(?:_\d+)?_(FULL|INCR)$",
+            RegexOptions.IgnoreCase);
+
+        private static readonly Regex ZipSetPattern = new Regex(
+            @"^(.*?)(?:_|^)(\d{8}_\d{6})(?:_\d+)?_(FULL|INCR)\.zip$",
+            RegexOptions.IgnoreCase);
+
         private readonly ConfigStore _configStore;
 
         public RestoreEngine(ConfigStore configStore)
@@ -88,23 +98,32 @@ namespace FtpSysPro.Core.Engine
             BackupJob job,
             CancellationToken cancellationToken)
         {
-            var list = new List<BackupSetManifest>();
+            // 1. Discover actual backup sets present on the destination first so pruned/deleted sets never show as phantom items
+            var discovered = new List<BackupSetManifest>();
+            await ScanDestinationForBackupSetsAsync(destination, remoteRoot ?? "", job, discovered, cancellationToken);
 
-            // 1. Load from local catalog if available
+            // 2. Enrich discovered sets with local catalog metadata (Files, DeletedRelativePaths, BaseFullBackupSetId, IsEncrypted)
             if (_configStore != null && job != null && !string.IsNullOrEmpty(job.Id))
             {
-                var localSets = _configStore.LoadLocalManifests(job.Id);
-                foreach (var s in localSets)
+                var localSets = _configStore.LoadLocalManifests(job.Id)
+                    .ToDictionary(s => s.BackupSetId, StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 0; i < discovered.Count; i++)
                 {
-                    if (!list.Any(x => x.BackupSetId == s.BackupSetId))
-                        list.Add(s);
+                    var d = discovered[i];
+                    if (localSets.TryGetValue(d.BackupSetId, out var local))
+                    {
+                        local.RelativeLocation = d.RelativeLocation;
+                        if (string.IsNullOrEmpty(local.ArchiveFileName) && !string.IsNullOrEmpty(d.ArchiveFileName))
+                            local.ArchiveFileName = d.ArchiveFileName;
+                        if (local.TotalSizeBytes <= 0 && d.TotalSizeBytes > 0)
+                            local.TotalSizeBytes = d.TotalSizeBytes;
+                        discovered[i] = local;
+                    }
                 }
             }
 
-            // 2. Discover sets on destination
-            await ScanDestinationForBackupSetsAsync(destination, remoteRoot ?? "", job, list, cancellationToken);
-
-            return list.OrderByDescending(m => m.CreatedUtc).ToList();
+            return discovered.OrderByDescending(m => m.CreatedUtc).ToList();
         }
 
         private static async Task ScanDestinationForBackupSetsAsync(
@@ -129,7 +148,7 @@ namespace FtpSysPro.Core.Engine
                         {
                             var json = await reader.ReadToEndAsync();
                             var m = JsonConvert.DeserializeObject<BackupSetManifest>(json);
-                            if (m != null && !list.Any(x => x.BackupSetId == m.BackupSetId))
+                            if (m != null && !list.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
                             {
                                 m.RelativeLocation = remotePath ?? string.Empty;
                                 if (string.IsNullOrEmpty(m.ArchiveFileName) && m.IsCompressed)
@@ -156,7 +175,7 @@ namespace FtpSysPro.Core.Engine
                             {
                                 var json = await reader.ReadToEndAsync();
                                 var m = JsonConvert.DeserializeObject<BackupSetManifest>(json);
-                                if (m != null && !list.Any(x => x.BackupSetId == m.BackupSetId))
+                                if (m != null && !list.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
                                 {
                                     m.RelativeLocation = remotePath ?? string.Empty;
                                     list.Add(m);
@@ -167,21 +186,23 @@ namespace FtpSysPro.Core.Engine
                         catch { }
                     }
 
-                    if (!loaded && !list.Any(x => x.BackupSetId == item.Name))
+                    if (!loaded && !list.Any(x => x.BackupSetId.Equals(item.Name, StringComparison.OrdinalIgnoreCase)))
                     {
-                        var match = Regex.Match(item.Name, @"(?:_|^)(\d{8}_\d{6})_(FULL|INCR)$", RegexOptions.IgnoreCase);
+                        var match = DirSetPattern.Match(item.Name);
                         if (match.Success)
                         {
-                            string dateStr = match.Groups[1].Value;
-                            string typeStr = match.Groups[2].Value.ToUpperInvariant();
-                            if (DateTime.TryParseExact(dateStr, "yyyyMMdd_HHmmss", null, System.Globalization.DateTimeStyles.AssumeUniversal, out var dt))
+                            string prefix = match.Groups[1].Value;
+                            string dateStr = match.Groups[2].Value;
+                            string typeStr = match.Groups[3].Value.ToUpperInvariant();
+                            if (DateTime.TryParseExact(dateStr, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture,
+                                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
                             {
                                 list.Add(new BackupSetManifest
                                 {
                                     BackupSetId = item.Name,
                                     JobId = job?.Id ?? string.Empty,
-                                    JobName = job?.Name ?? item.Name,
-                                    CreatedUtc = dt.ToUniversalTime(),
+                                    JobName = job?.Name ?? (string.IsNullOrEmpty(prefix) ? item.Name : prefix),
+                                    CreatedUtc = dt,
                                     BackupType = typeStr == "FULL" ? BackupType.Full : BackupType.Incremental,
                                     BaseFullBackupSetId = typeStr == "FULL" ? item.Name : string.Empty,
                                     IsCompressed = false,
@@ -194,21 +215,23 @@ namespace FtpSysPro.Core.Engine
                 else if (item.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 {
                     var setId = Path.GetFileNameWithoutExtension(item.Name);
-                    if (!list.Any(x => x.BackupSetId == setId))
+                    if (!list.Any(x => x.BackupSetId.Equals(setId, StringComparison.OrdinalIgnoreCase)))
                     {
-                        var match = Regex.Match(item.Name, @"(?:_|^)(\d{8}_\d{6})_(FULL|INCR)\.zip$", RegexOptions.IgnoreCase);
+                        var match = ZipSetPattern.Match(item.Name);
                         if (match.Success)
                         {
-                            string dateStr = match.Groups[1].Value;
-                            string typeStr = match.Groups[2].Value.ToUpperInvariant();
-                            if (DateTime.TryParseExact(dateStr, "yyyyMMdd_HHmmss", null, System.Globalization.DateTimeStyles.AssumeUniversal, out var dt))
+                            string prefix = match.Groups[1].Value;
+                            string dateStr = match.Groups[2].Value;
+                            string typeStr = match.Groups[3].Value.ToUpperInvariant();
+                            if (DateTime.TryParseExact(dateStr, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture,
+                                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
                             {
                                 list.Add(new BackupSetManifest
                                 {
                                     BackupSetId = setId,
                                     JobId = job?.Id ?? string.Empty,
-                                    JobName = job?.Name ?? setId,
-                                    CreatedUtc = dt.ToUniversalTime(),
+                                    JobName = job?.Name ?? (string.IsNullOrEmpty(prefix) ? setId : prefix),
+                                    CreatedUtc = dt,
                                     BackupType = typeStr == "FULL" ? BackupType.Full : BackupType.Incremental,
                                     BaseFullBackupSetId = typeStr == "FULL" ? setId : string.Empty,
                                     IsCompressed = true,
@@ -222,10 +245,10 @@ namespace FtpSysPro.Core.Engine
                 }
             }
 
-            // Also check one level of subdirectories if this is the root directory
+            // Check one level of job subdirectories when scanning root
             if (string.IsNullOrEmpty(remotePath))
             {
-                foreach (var dir in items.Where(i => i.IsDirectory && !Regex.IsMatch(i.Name, @"(?:_|^)(\d{8}_\d{6})_(FULL|INCR)$", RegexOptions.IgnoreCase)))
+                foreach (var dir in items.Where(i => i.IsDirectory && !DirSetPattern.IsMatch(i.Name)))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     await ScanDestinationForBackupSetsAsync(destination, dir.Name, job, list, cancellationToken);
@@ -298,7 +321,7 @@ namespace FtpSysPro.Core.Engine
         {
             var result = new RestoreResult();
 
-            if (string.IsNullOrWhiteSpace(options.TargetDirectory))
+            if (options == null || string.IsNullOrWhiteSpace(options.TargetDirectory))
             {
                 result.Success = false;
                 result.Message = "Target restore directory must be specified";
@@ -306,9 +329,10 @@ namespace FtpSysPro.Core.Engine
                 return result;
             }
 
-            if (!Directory.Exists(options.TargetDirectory))
+            var canonicalTargetDir = Path.GetFullPath(options.TargetDirectory);
+            if (!Directory.Exists(canonicalTargetDir))
             {
-                Directory.CreateDirectory(options.TargetDirectory);
+                Directory.CreateDirectory(canonicalTargetDir);
             }
 
             var baseTemp = _configStore?.TempDirectory ?? Path.Combine(_configStore?.BaseDirectory ?? AppDomain.CurrentDomain.BaseDirectory, "temp");
@@ -317,9 +341,8 @@ namespace FtpSysPro.Core.Engine
 
             try
             {
-                // 1. Get chain of backup sets from Full -> target
                 var allSets = await ListAvailableBackupSetsInternalAsync(destination, remoteRoot, job, cancellationToken);
-                var targetSet = allSets.FirstOrDefault(s => s.BackupSetId == targetBackupSetId);
+                var targetSet = allSets.FirstOrDefault(s => s.BackupSetId.Equals(targetBackupSetId, StringComparison.OrdinalIgnoreCase));
                 if (targetSet == null)
                 {
                     result.Success = false;
@@ -327,6 +350,9 @@ namespace FtpSysPro.Core.Engine
                     result.Errors.Add(result.Message);
                     return result;
                 }
+
+                // Restrict candidate sets strictly to the same job folder & job name prefix so root scans NEVER mix different jobs
+                var sameJobSets = FilterSetsForSameJob(allSets, targetSet);
 
                 List<BackupSetManifest> chain;
                 if (targetSet.BackupType == BackupType.Full)
@@ -336,33 +362,37 @@ namespace FtpSysPro.Core.Engine
                 else
                 {
                     var baseFullId = targetSet.BaseFullBackupSetId;
-
-                    if (!string.IsNullOrEmpty(baseFullId))
+                    if (!string.IsNullOrEmpty(baseFullId) &&
+                        sameJobSets.Any(s => s.BackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase)))
                     {
-                        chain = allSets
-                            .Where(s => (s.BackupSetId == baseFullId || s.BaseFullBackupSetId == baseFullId)
+                        chain = sameJobSets
+                            .Where(s => (s.BackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase) ||
+                                         s.BaseFullBackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase))
                                         && s.CreatedUtc <= targetSet.CreatedUtc)
                             .OrderBy(s => s.CreatedUtc)
+                            .ThenBy(s => s.BackupType == BackupType.Full ? 0 : 1)
                             .ToList();
                     }
                     else
                     {
-                        // Discovered from folder/zip without manifest: find most recent Full set created before or at target
-                        var baseFullSet = allSets
+                        // Reconstruct chain chronologically within the SAME job only
+                        var baseFullSet = sameJobSets
                             .Where(s => s.BackupType == BackupType.Full && s.CreatedUtc <= targetSet.CreatedUtc)
                             .OrderByDescending(s => s.CreatedUtc)
                             .FirstOrDefault();
 
                         if (baseFullSet != null)
                         {
-                            chain = allSets
+                            chain = sameJobSets
                                 .Where(s => s.CreatedUtc >= baseFullSet.CreatedUtc && s.CreatedUtc <= targetSet.CreatedUtc)
                                 .OrderBy(s => s.CreatedUtc)
+                                .ThenBy(s => s.BackupType == BackupType.Full ? 0 : 1)
                                 .ToList();
                         }
                         else
                         {
-                            chain = allSets
+                            result.Warnings.Add($"Base Full backup for '{targetSet.BackupSetId}' was not found; restoring available incremental set(s) only.");
+                            chain = sameJobSets
                                 .Where(s => s.CreatedUtc <= targetSet.CreatedUtc)
                                 .OrderBy(s => s.CreatedUtc)
                                 .ToList();
@@ -370,12 +400,25 @@ namespace FtpSysPro.Core.Engine
                     }
                 }
 
-                // 2. Apply sets in chronological order
                 var activeFilters = options.GetAllSubFolderFilters();
+                int setIndex = 0;
 
                 foreach (var set in chain)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    setIndex++;
+
+                    progress?.Report(new JobProgressInfo
+                    {
+                        JobId = job?.Id ?? string.Empty,
+                        JobName = set.JobName,
+                        BackupType = set.BackupType,
+                        CurrentPhase = "Restoring",
+                        CurrentFile = set.BackupSetId,
+                        ProcessedFiles = result.RestoredFiles,
+                        ProcessedBytes = result.RestoredBytes,
+                        PercentComplete = chain.Count > 0 ? ((double)(setIndex - 1) / chain.Count * 100.0) : 0
+                    });
 
                     var effectivePassword = string.IsNullOrEmpty(options.ZipPassword)
                         ? defaultPassword
@@ -383,18 +426,22 @@ namespace FtpSysPro.Core.Engine
 
                     if (set.IsCompressed)
                     {
+                        var archiveName = string.IsNullOrEmpty(set.ArchiveFileName)
+                            ? $"{set.BackupSetId}.zip"
+                            : set.ArchiveFileName;
+
                         var candidatePaths = new List<string>();
                         if (!string.IsNullOrEmpty(set.RelativeLocation))
                         {
-                            candidatePaths.Add(string.IsNullOrEmpty(remoteRoot) 
-                                ? $"{set.RelativeLocation}/{set.ArchiveFileName}" 
-                                : $"{remoteRoot}/{set.RelativeLocation}/{set.ArchiveFileName}");
+                            candidatePaths.Add(string.IsNullOrEmpty(remoteRoot)
+                                ? $"{set.RelativeLocation}/{archiveName}"
+                                : $"{remoteRoot}/{set.RelativeLocation}/{archiveName}");
                         }
                         if (!string.IsNullOrEmpty(remoteRoot))
                         {
-                            candidatePaths.Add($"{remoteRoot}/{set.ArchiveFileName}");
+                            candidatePaths.Add($"{remoteRoot}/{archiveName}");
                         }
-                        candidatePaths.Add(set.ArchiveFileName);
+                        candidatePaths.Add(archiveName);
 
                         string remoteZip = null;
                         foreach (var path in candidatePaths)
@@ -407,25 +454,32 @@ namespace FtpSysPro.Core.Engine
                         }
                         if (remoteZip == null) remoteZip = candidatePaths[0];
 
-                        var localZip = Path.Combine(tempDir, Path.GetFileName(set.ArchiveFileName));
+                        var localZip = Path.Combine(tempDir, ConfigStore.Sanitize(Path.GetFileName(archiveName)));
 
-                        await destination.DownloadFileAsync(remoteZip, localZip, null, cancellationToken);
+                        await RetryHelper.ExecuteWithRetryAsync(
+                            () => destination.DownloadFileAsync(remoteZip, localZip, null, cancellationToken),
+                            3,
+                            2000,
+                            null,
+                            cancellationToken);
 
-                        ZipArchiveHelper.ExtractZipArchive(
+                        var extractStats = ZipArchiveHelper.ExtractZipArchiveWithStats(
                             localZip,
-                            options.TargetDirectory,
+                            canonicalTargetDir,
                             effectivePassword,
                             options.OverwriteExisting,
                             null,
                             cancellationToken,
-                            options.SelectedSubFolder,
+                            activeFilters.Count == 0 ? options.SelectedSubFolder : null,
                             activeFilters);
+
+                        result.RestoredFiles += extractStats.FilesExtracted;
+                        result.RestoredBytes += extractStats.BytesExtracted;
 
                         try { File.Delete(localZip); } catch { }
                     }
                     else
                     {
-                        // Download uncompressed files
                         var candidateDirs = new List<string>();
                         if (!string.IsNullOrEmpty(set.RelativeLocation))
                         {
@@ -459,13 +513,19 @@ namespace FtpSysPro.Core.Engine
                                 if (!MatchesAnySubFolder(f.RelativePath, activeFilters))
                                     continue;
 
+                                var localFile = EnsureWithinTargetDirectory(canonicalTargetDir, f.RelativePath);
                                 var remoteFile = $"{remoteDir}/{f.RelativePath.Replace('\\', '/')}";
-                                var localFile = Path.Combine(options.TargetDirectory, f.RelativePath);
 
                                 if (File.Exists(localFile) && !options.OverwriteExisting)
                                     continue;
 
-                                await destination.DownloadFileAsync(remoteFile, localFile, null, cancellationToken);
+                                await RetryHelper.ExecuteWithRetryAsync(
+                                    () => destination.DownloadFileAsync(remoteFile, localFile, null, cancellationToken),
+                                    3,
+                                    2000,
+                                    null,
+                                    cancellationToken);
+
                                 result.RestoredFiles++;
                                 result.RestoredBytes += f.SizeBytes;
                             }
@@ -476,7 +536,7 @@ namespace FtpSysPro.Core.Engine
                                 destination,
                                 remoteDir,
                                 "",
-                                options.TargetDirectory,
+                                canonicalTargetDir,
                                 options.OverwriteExisting,
                                 cancellationToken,
                                 activeFilters,
@@ -484,7 +544,7 @@ namespace FtpSysPro.Core.Engine
                         }
                     }
 
-                    // Apply file deletions recorded in incremental manifest
+                    // Apply file deletions recorded in incremental manifest (strictly sandboxed inside canonicalTargetDir)
                     if (set.DeletedRelativePaths != null)
                     {
                         foreach (var deletedRel in set.DeletedRelativePaths)
@@ -492,7 +552,7 @@ namespace FtpSysPro.Core.Engine
                             if (!MatchesAnySubFolder(deletedRel, activeFilters))
                                 continue;
 
-                            var deletedFull = Path.Combine(options.TargetDirectory, deletedRel);
+                            var deletedFull = EnsureWithinTargetDirectory(canonicalTargetDir, deletedRel);
                             if (File.Exists(deletedFull))
                             {
                                 try { File.Delete(deletedFull); } catch { }
@@ -500,6 +560,17 @@ namespace FtpSysPro.Core.Engine
                         }
                     }
                 }
+
+                progress?.Report(new JobProgressInfo
+                {
+                    JobId = job?.Id ?? string.Empty,
+                    JobName = targetSet.JobName,
+                    BackupType = targetSet.BackupType,
+                    CurrentPhase = "Completed",
+                    ProcessedFiles = result.RestoredFiles,
+                    ProcessedBytes = result.RestoredBytes,
+                    PercentComplete = 100.0
+                });
 
                 result.Success = true;
                 string subFolderNote = "";
@@ -512,6 +583,11 @@ namespace FtpSysPro.Core.Engine
                     subFolderNote = $" [{activeFilters.Count} thư mục con: '{string.Join("; ", activeFilters)}']";
                 }
                 result.Message = $"Phục hồi dữ liệu thành công từ {chain.Count} điểm sao lưu (chuỗi Full + Incremental){subFolderNote}.";
+            }
+            catch (OperationCanceledException)
+            {
+                result.Success = false;
+                result.Message = "Phục hồi dữ liệu đã bị hủy bởi người dùng.";
             }
             catch (Exception ex)
             {
@@ -532,12 +608,62 @@ namespace FtpSysPro.Core.Engine
             return result;
         }
 
+        private static List<BackupSetManifest> FilterSetsForSameJob(List<BackupSetManifest> allSets, BackupSetManifest targetSet)
+        {
+            var targetLoc = (targetSet.RelativeLocation ?? string.Empty).Replace('\\', '/').Trim('/');
+            var targetPrefix = ExtractJobPrefix(targetSet.BackupSetId);
+
+            return allSets.Where(s =>
+            {
+                var loc = (s.RelativeLocation ?? string.Empty).Replace('\\', '/').Trim('/');
+                if (!string.Equals(loc, targetLoc, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                if (!string.IsNullOrEmpty(targetSet.JobId) && !string.IsNullOrEmpty(s.JobId))
+                    return string.Equals(s.JobId, targetSet.JobId, StringComparison.OrdinalIgnoreCase);
+
+                var prefix = ExtractJobPrefix(s.BackupSetId);
+                return string.Equals(prefix, targetPrefix, StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+        }
+
+        private static string ExtractJobPrefix(string backupSetId)
+        {
+            if (string.IsNullOrEmpty(backupSetId)) return string.Empty;
+            var match = DirSetPattern.Match(backupSetId);
+            return match.Success ? match.Groups[1].Value : backupSetId;
+        }
+
+        internal static string EnsureWithinTargetDirectory(string targetDirectory, string relativePath)
+        {
+            if (string.IsNullOrWhiteSpace(relativePath))
+                throw new InvalidOperationException("Restore entry path cannot be empty.");
+
+            var normalizedRel = relativePath.Replace('/', '\\');
+            if (Path.IsPathRooted(normalizedRel))
+            {
+                throw new UnauthorizedAccessException($"Path traversal blocked: rooted path '{relativePath}' is not allowed during restore.");
+            }
+
+            var fullTargetDir = Path.GetFullPath(targetDirectory);
+            if (!fullTargetDir.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                fullTargetDir += Path.DirectorySeparatorChar;
+
+            var combined = Path.GetFullPath(Path.Combine(fullTargetDir, normalizedRel));
+            if (!combined.StartsWith(fullTargetDir, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UnauthorizedAccessException($"Path traversal blocked: '{relativePath}' escapes target directory '{targetDirectory}'.");
+            }
+
+            return combined;
+        }
+
         private static bool MatchesAnySubFolder(string relativePath, List<string> subFolderFilters)
         {
             if (subFolderFilters == null || subFolderFilters.Count == 0)
                 return true;
 
-            var normRel = relativePath.Replace('\\', '/').Trim('/');
+            var normRel = (relativePath ?? string.Empty).Replace('\\', '/').Trim('/');
 
             foreach (var filter in subFolderFilters)
             {
@@ -550,15 +676,6 @@ namespace FtpSysPro.Core.Engine
                 }
             }
             return false;
-        }
-
-        private static bool MatchesSubFolder(string relativePath, string subFolderFilter)
-        {
-            if (string.IsNullOrWhiteSpace(subFolderFilter))
-                return true;
-
-            var parts = subFolderFilter.Split(new[] { '\r', '\n', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
-            return MatchesAnySubFolder(relativePath, parts.Select(p => p.Trim()).ToList());
         }
 
         private static async Task DownloadRemoteDirectoryRecursiveAsync(
@@ -581,6 +698,14 @@ namespace FtpSysPro.Core.Engine
             foreach (var item in items)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Reject suspicious remote entry names containing traversal separators
+                if (string.IsNullOrEmpty(item.Name) || item.Name == "." || item.Name == ".." ||
+                    item.Name.Contains("/") || item.Name.Contains("\\"))
+                {
+                    throw new UnauthorizedAccessException($"Invalid remote entry name '{item.Name}' during restore.");
+                }
+
                 var childRel = string.IsNullOrEmpty(relativePath) ? item.Name : $"{relativePath}/{item.Name}";
                 var normChild = childRel.Replace('\\', '/').Trim('/');
 
@@ -589,7 +714,10 @@ namespace FtpSysPro.Core.Engine
                     if (normFilters != null && normFilters.Count > 0)
                     {
                         bool isAncestor = normFilters.Any(f => f.StartsWith(normChild + "/", StringComparison.OrdinalIgnoreCase));
-                        bool isDescendantOrSelf = normFilters.Any(f => normChild.StartsWith(f, StringComparison.OrdinalIgnoreCase));
+                        bool isDescendantOrSelf = normFilters.Any(f =>
+                            normChild.StartsWith(f + "/", StringComparison.OrdinalIgnoreCase) ||
+                            normChild.Equals(f, StringComparison.OrdinalIgnoreCase));
+
                         if (!isAncestor && !isDescendantOrSelf)
                             continue;
                     }
@@ -614,11 +742,17 @@ namespace FtpSysPro.Core.Engine
                             continue;
                     }
 
-                    var localTarget = Path.Combine(targetDir, childRel.Replace('/', '\\'));
+                    var localTarget = EnsureWithinTargetDirectory(targetDir, childRel.Replace('/', '\\'));
                     if (File.Exists(localTarget) && !overwriteExisting)
                         continue;
 
-                    await destination.DownloadFileAsync(item.FullPath, localTarget, null, cancellationToken);
+                    await RetryHelper.ExecuteWithRetryAsync(
+                        () => destination.DownloadFileAsync(item.FullPath, localTarget, null, cancellationToken),
+                        3,
+                        2000,
+                        null,
+                        cancellationToken);
+
                     result.RestoredFiles++;
                     result.RestoredBytes += item.SizeBytes;
                 }
@@ -628,9 +762,7 @@ namespace FtpSysPro.Core.Engine
         private static string SanitizeName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return "Job";
-            foreach (var c in Path.GetInvalidFileNameChars())
-                name = name.Replace(c, '_');
-            return name.Trim();
+            return ConfigStore.Sanitize(name);
         }
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace FtpSysPro.Core.Models
 {
@@ -37,15 +38,20 @@ namespace FtpSysPro.Core.Models
 
         public string BackupSetName { get; set; } = string.Empty;
         public string ManifestPathOnDestination { get; set; } = string.Empty;
+
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<string> Warnings { get; set; } = new List<string>();
+
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<string> Errors { get; set; } = new List<string>();
 
+        [JsonIgnore]
         public TimeSpan Duration => EndTimeUtc > StartTimeUtc ? EndTimeUtc - StartTimeUtc : TimeSpan.Zero;
     }
 
     public class BackupSetManifest
     {
-        public int ManifestVersion { get; set; } = 1;
+        public int ManifestVersion { get; set; } = 2;
         public string BackupSetId { get; set; } = string.Empty;
         public string JobId { get; set; } = string.Empty;
         public string JobName { get; set; } = string.Empty;
@@ -59,7 +65,20 @@ namespace FtpSysPro.Core.Models
         public bool IsEncrypted { get; set; }
         public string RelativeLocation { get; set; } = string.Empty;
 
+        /// <summary>
+        /// Files actually stored in THIS backup set (delta for Incremental, all files for Full).
+        /// </summary>
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<ManifestFileEntry> Files { get; set; } = new List<ManifestFileEntry>();
+
+        /// <summary>
+        /// Cumulative snapshot of all existing files at the time of this backup set.
+        /// Used by ChangeDetector on subsequent Incremental runs so unchanged files are not re-backed up.
+        /// </summary>
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+        public List<ManifestFileEntry> SnapshotFiles { get; set; } = new List<ManifestFileEntry>();
+
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<string> DeletedRelativePaths { get; set; } = new List<string>();
 
         public long TotalSizeBytes { get; set; }
@@ -84,9 +103,14 @@ namespace FtpSysPro.Core.Models
 
         public string FormatBytes()
         {
+            return FormatSizeBytes(SizeBytes);
+        }
+
+        public static string FormatSizeBytes(long bytes)
+        {
             string[] suffixes = { "B", "KB", "MB", "GB", "TB" };
             int i = 0;
-            double dbl = SizeBytes;
+            double dbl = Math.Max(0, bytes);
             while (dbl >= 1024 && i < suffixes.Length - 1)
             {
                 dbl /= 1024;
@@ -107,7 +131,7 @@ namespace FtpSysPro.Core.Models
         public string JobId { get; set; } = string.Empty;
         public string JobName { get; set; } = string.Empty;
         public BackupType BackupType { get; set; }
-        public string CurrentPhase { get; set; } = string.Empty; // Scanning, Compressing, Uploading, Finalizing
+        public string CurrentPhase { get; set; } = string.Empty; // Queued, Scanning, Compressing, Uploading, Finalizing
         public string CurrentFile { get; set; } = string.Empty;
         public int ProcessedFiles { get; set; }
         public int TotalFiles { get; set; }
@@ -117,5 +141,10 @@ namespace FtpSysPro.Core.Models
         public double TransferSpeedBytesPerSec { get; set; }
         public TimeSpan Elapsed { get; set; }
         public TimeSpan? EstimatedRemaining { get; set; }
+
+        public JobProgressInfo Clone()
+        {
+            return (JobProgressInfo)MemberwiseClone();
+        }
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using FtpSysPro.Core.Models;
+using Newtonsoft.Json;
 
 namespace FtpSysPro.Core.Ipc
 {
@@ -8,6 +9,7 @@ namespace FtpSysPro.Core.Ipc
     {
         public const string PipeName = "FtpSysPro.Service.Pipe";
         public const int DefaultTimeoutMs = 15000;
+        public const int MaxMessageChars = 8 * 1024 * 1024; // 8M chars (~8-16 MB) hard cap against DoS
     }
 
     public class IpcMessage
@@ -88,7 +90,10 @@ namespace FtpSysPro.Core.Ipc
         public string TargetDirectory { get; set; } = string.Empty;
         public bool OverwriteExisting { get; set; } = true;
         public string ZipPassword { get; set; } = string.Empty;
+        public string ZipPasswordProtected { get; set; } = string.Empty;
         public string SelectedSubFolder { get; set; } = string.Empty;
+
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<string> SelectedSubFolders { get; set; } = new List<string>();
     }
 }

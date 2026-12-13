@@ -35,18 +35,44 @@ namespace FtpSysPro.Core.Engine
         {
             var changes = new DetectedChanges();
 
-            if (previousManifest == null || previousManifest.Files == null || previousManifest.Files.Count == 0)
+            if (previousManifest == null)
             {
                 // First backup or no prior manifest -> everything is added
                 changes.AddedFiles.AddRange(currentScan);
                 return changes;
             }
 
+            // Use cumulative SnapshotFiles (v2+) so subsequent Incremental backups compare against
+            // the full state at previous backup, not just the delta Files of the previous run.
+            // Fall back to Files whenever SnapshotFiles is empty (legacy v1 manifests or hand-built manifests).
+            List<ManifestFileEntry> baselineFiles;
+            if (previousManifest.SnapshotFiles != null && previousManifest.SnapshotFiles.Count > 0)
+            {
+                baselineFiles = previousManifest.SnapshotFiles;
+            }
+            else if (previousManifest.Files != null && previousManifest.Files.Count > 0)
+            {
+                baselineFiles = previousManifest.Files;
+            }
+            else
+            {
+                baselineFiles = previousManifest.SnapshotFiles ?? previousManifest.Files;
+            }
+
+            if (baselineFiles == null || baselineFiles.Count == 0)
+            {
+                changes.AddedFiles.AddRange(currentScan);
+                return changes;
+            }
+
             // Build dictionary of previous files keyed by relative path (case-insensitive for Windows)
             var prevDict = new Dictionary<string, ManifestFileEntry>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entry in previousManifest.Files)
+            foreach (var entry in baselineFiles)
             {
-                prevDict[entry.RelativePath] = entry;
+                if (!string.IsNullOrEmpty(entry?.RelativePath))
+                {
+                    prevDict[entry.RelativePath] = entry;
+                }
             }
 
             var currentSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

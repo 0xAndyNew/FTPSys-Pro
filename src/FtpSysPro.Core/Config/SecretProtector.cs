@@ -14,9 +14,10 @@ namespace FtpSysPro.Core.Config
             if (string.IsNullOrEmpty(plainText))
                 return string.Empty;
 
+            byte[] plainBytes = null;
             try
             {
-                byte[] plainBytes = Encoding.UTF8.GetBytes(plainText);
+                plainBytes = Encoding.UTF8.GetBytes(plainText);
                 byte[] cipherBytes = ProtectedData.Protect(
                     plainBytes,
                     Entropy,
@@ -27,27 +28,61 @@ namespace FtpSysPro.Core.Config
             {
                 throw new InvalidOperationException("Failed to protect secret data: " + ex.Message, ex);
             }
+            finally
+            {
+                if (plainBytes != null)
+                {
+                    Array.Clear(plainBytes, 0, plainBytes.Length);
+                }
+            }
+        }
+
+        public static bool TryUnprotect(string cipherBase64, out string plainText, out Exception error)
+        {
+            plainText = string.Empty;
+            error = null;
+
+            if (string.IsNullOrEmpty(cipherBase64))
+                return true;
+
+            byte[] plainBytes = null;
+            try
+            {
+                byte[] cipherBytes = Convert.FromBase64String(cipherBase64);
+                plainBytes = ProtectedData.Unprotect(
+                    cipherBytes,
+                    Entropy,
+                    DataProtectionScope.LocalMachine);
+                plainText = Encoding.UTF8.GetString(plainBytes);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+                plainText = string.Empty;
+                return false;
+            }
+            finally
+            {
+                if (plainBytes != null)
+                {
+                    Array.Clear(plainBytes, 0, plainBytes.Length);
+                }
+            }
         }
 
         public static string Unprotect(string cipherBase64)
         {
-            if (string.IsNullOrEmpty(cipherBase64))
-                return string.Empty;
+            if (TryUnprotect(cipherBase64, out var plainText, out var error))
+                return plainText;
 
             try
             {
-                byte[] cipherBytes = Convert.FromBase64String(cipherBase64);
-                byte[] plainBytes = ProtectedData.Unprotect(
-                    cipherBytes,
-                    Entropy,
-                    DataProtectionScope.LocalMachine);
-                return Encoding.UTF8.GetString(plainBytes);
+                Serilog.Log.Warning("[SecretProtector] Failed to decrypt protected secret (possibly migrated from another machine or corrupted): {Error}", error?.Message);
             }
-            catch (Exception)
-            {
-                // Return empty if unprotect fails (e.g. copied to another machine)
-                return string.Empty;
-            }
+            catch { }
+
+            return string.Empty;
         }
     }
 }

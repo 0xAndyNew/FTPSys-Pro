@@ -25,6 +25,7 @@ namespace FtpSysPro.Core.Tests
         [InlineData("2026-11-11 15:53:32.982 +07:00 [INF] Starting job 'Backup1' (\"Incremental\")", "Backup1", "job-guid-1", true)]
         [InlineData("2026-11-11 15:55:21.062 +07:00 [INF] Finished job 'Backup1' with status \"Warning\"", "Backup1", "job-guid-1", true)]
         [InlineData("[Job 'Backup1'] Bắt đầu sao lưu (Incremental)...", "Backup1", "job-guid-1", true)]
+        [InlineData("[Job 'Backup10'] Bắt đầu sao lưu (Incremental)...", "Backup1", "job-guid-1", false)]
         [InlineData("[Job 'DatabaseDaily'] Sao lưu thành công", "Backup1", "job-guid-1", false)]
         [InlineData("2026-11-11 15:13:44.785 +07:00 [INF] Starting FtpSysPro Windows Service...", "Backup1", "job-guid-1", false)]
         [InlineData("2026-11-11 15:13:44.785 +07:00 [INF] Starting FtpSysPro Windows Service...", null, null, true)]
@@ -39,6 +40,8 @@ namespace FtpSysPro.Core.Tests
         [InlineData("2026-11-11 15:53:32.982 +07:00 [INF] Starting job", 0, true)]
         [InlineData("2026-11-11 15:53:32.982 +07:00 [INF] Starting job", 3, true)]
         [InlineData("2026-11-11 15:53:32.982 +07:00 [INF] Starting job", 1, false)]
+        [InlineData("2026-11-11 15:53:32.982 +07:00 [INF] Backup file 'error_report.txt' uploaded", 1, false)]
+        [InlineData("2026-11-11 15:53:32.982 +07:00 [INF] Backup file 'error_report.txt' uploaded", 3, true)]
         [InlineData("2026-11-11 15:53:32.982 +07:00 [ERR] Thất bại khi kết nối FTP", 1, true)]
         [InlineData("2026-11-11 15:53:32.982 +07:00 [WRN] Cảnh báo dung lượng ổ đĩa", 2, true)]
         public void LineMatchesLevel_FiltersLevelsCorrectly(string line, int levelIndex, bool expected)

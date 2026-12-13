@@ -1,23 +1,35 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace FtpSysPro.Core.Models
 {
     public class BackupJob
     {
+        private static readonly JsonSerializerSettings ReplaceCollectionSettings = new JsonSerializerSettings
+        {
+            ObjectCreationHandling = ObjectCreationHandling.Replace
+        };
+
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
         public string Name { get; set; } = string.Empty;
         public string Description { get; set; } = string.Empty;
         public bool Enabled { get; set; } = true;
         public BackupType BackupType { get; set; } = BackupType.Incremental;
 
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<string> SourceDirectories { get; set; } = new List<string>();
+
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<string> ExcludePatterns { get; set; } = new List<string> { "*.tmp", "~$*", "Thumbs.db", "desktop.ini" };
 
         public DestinationConfig Destination { get; set; } = new DestinationConfig();
         public CompressionOptions Compression { get; set; } = new CompressionOptions();
         public IntegrityOptions Integrity { get; set; } = new IntegrityOptions();
+
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<ScheduleDefinition> Schedules { get; set; } = new List<ScheduleDefinition>();
+
         public RetentionPolicy Retention { get; set; } = new RetentionPolicy();
         public NotificationOptions Notification { get; set; } = new NotificationOptions();
 
@@ -30,16 +42,36 @@ namespace FtpSysPro.Core.Models
         public int LastFileCount { get; set; }
         public DateTime? NextRunUtc { get; set; }
 
+        /// <summary>
+        /// Creates a deep copy preserving Id, Name, and runtime status fields (used for editing an existing job).
+        /// </summary>
+        public BackupJob DeepCopyForEdit()
+        {
+            var json = JsonConvert.SerializeObject(this);
+            return JsonConvert.DeserializeObject<BackupJob>(json, ReplaceCollectionSettings) ?? new BackupJob();
+        }
+
+        /// <summary>
+        /// Creates a duplicated job with new Job Id, new Schedule Ids, and reset execution history.
+        /// </summary>
         public BackupJob Clone()
         {
-            var json = Newtonsoft.Json.JsonConvert.SerializeObject(this);
-            var copy = Newtonsoft.Json.JsonConvert.DeserializeObject<BackupJob>(json);
+            var copy = DeepCopyForEdit();
             copy.Id = Guid.NewGuid().ToString("N");
             copy.Name = Name + " - Copy";
             copy.LastRunUtc = null;
             copy.LastStatus = JobExecutionStatus.Idle;
             copy.LastMessage = string.Empty;
+            copy.LastSizeBytes = 0;
+            copy.LastFileCount = 0;
             copy.NextRunUtc = null;
+            if (copy.Schedules != null)
+            {
+                foreach (var s in copy.Schedules)
+                {
+                    s.Id = Guid.NewGuid().ToString("N");
+                }
+            }
             return copy;
         }
     }
@@ -102,6 +134,7 @@ namespace FtpSysPro.Core.Models
         public string TimeOfDay { get; set; } = "02:00";
 
         // Weekly: Days of week (0=Sunday, 6=Saturday)
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<int> DaysOfWeek { get; set; } = new List<int> { 1, 2, 3, 4, 5 };
 
         // Monthly: Day of month (1-31)
@@ -129,7 +162,10 @@ namespace FtpSysPro.Core.Models
     {
         public bool Enabled { get; set; } = false;
         public NotificationCondition Condition { get; set; } = NotificationCondition.Always;
+
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<string> Recipients { get; set; } = new List<string>();
+
         public string CustomSubjectPrefix { get; set; } = "[FtpSysPro]";
     }
 }

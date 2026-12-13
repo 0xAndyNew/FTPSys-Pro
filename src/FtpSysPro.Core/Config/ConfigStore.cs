@@ -1,9 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
+using System.Threading;
 using FtpSysPro.Core.Models;
 using Newtonsoft.Json;
 
@@ -11,33 +15,50 @@ namespace FtpSysPro.Core.Config
 {
     public class ConfigStore
     {
+        private static readonly JsonSerializerSettings DeserializeSettings = new JsonSerializerSettings
+        {
+            ObjectCreationHandling = ObjectCreationHandling.Replace
+        };
+
+        private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
+
+        private static readonly HashSet<string> WindowsReservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
+
+        private const long MaxIndividualLogBytes = 20 * 1024 * 1024; // 20 MB cap before rotating .old
+
         private readonly string _baseDirectory;
         private readonly string _configFilePath;
-        private readonly string _stateFilePath;
         private readonly string _historyDirectory;
         private readonly string _catalogDirectory;
         private readonly string _logsDirectory;
         private readonly string _tempDirectory;
+        private readonly string _mutexSuffix;
         private readonly object _syncLock = new object();
+        private bool _directoriesInitialized;
 
         public ConfigStore(string customBaseDirectory = null)
         {
             if (string.IsNullOrEmpty(customBaseDirectory))
             {
                 var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-                _baseDirectory = Path.Combine(programData, "FtpSysPro");
+                _baseDirectory = Path.GetFullPath(Path.Combine(programData, "FtpSysPro"));
             }
             else
             {
-                _baseDirectory = customBaseDirectory;
+                _baseDirectory = Path.GetFullPath(customBaseDirectory);
             }
 
             _configFilePath = Path.Combine(_baseDirectory, "config.json");
-            _stateFilePath = Path.Combine(_baseDirectory, "state.json");
             _historyDirectory = Path.Combine(_baseDirectory, "history");
             _catalogDirectory = Path.Combine(_baseDirectory, "catalog");
             _logsDirectory = Path.Combine(_baseDirectory, "logs");
             _tempDirectory = Path.Combine(_baseDirectory, "temp");
+            _mutexSuffix = ComputeMutexHash(_baseDirectory);
 
             EnsureDirectories();
         }
@@ -49,34 +70,146 @@ namespace FtpSysPro.Core.Config
         public string JobLogsDirectory => Path.Combine(_logsDirectory, "jobs");
         public string TempDirectory => _tempDirectory;
 
-        public void EnsureDirectories()
+        private static string ComputeMutexHash(string path)
         {
-            EnsureDirectoryWithAcl(_baseDirectory);
-            EnsureDirectoryWithAcl(_historyDirectory);
-            EnsureDirectoryWithAcl(_catalogDirectory);
-            EnsureDirectoryWithAcl(_logsDirectory);
-            EnsureDirectoryWithAcl(JobLogsDirectory);
-            EnsureDirectoryWithAcl(_tempDirectory);
+            using (var sha = SHA256.Create())
+            {
+                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(path.TrimEnd('\\', '/').ToUpperInvariant()));
+                return BitConverter.ToString(bytes, 0, 8).Replace("-", "");
+            }
         }
 
-        private static void EnsureDirectoryWithAcl(string path)
+        private Mutex AcquireCrossProcessMutex(out bool acquired)
         {
+            acquired = false;
+            Mutex mutex = null;
+
             try
             {
-                if (!Directory.Exists(path))
+                // Prefer Global\ so Service (Session 0) and Manager (Session 1+) coordinate cleanly.
+                var mutexSec = new MutexSecurity();
+                mutexSec.AddAccessRule(new MutexAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                    MutexRights.FullControl,
+                    AccessControlType.Allow));
+                mutexSec.AddAccessRule(new MutexAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                    MutexRights.FullControl,
+                    AccessControlType.Allow));
+
+                try
                 {
-                    Directory.CreateDirectory(path);
+                    mutex = new Mutex(false, "Global\\FtpSysPro_Cfg_" + _mutexSuffix, out _, mutexSec);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Fallback to Local\ when running under a restricted/non-admin test runner
+                    mutex = new Mutex(false, "Local\\FtpSysPro_Cfg_" + _mutexSuffix);
+                }
+                catch (PlatformNotSupportedException)
+                {
+                    mutex = new Mutex(false, "Local\\FtpSysPro_Cfg_" + _mutexSuffix);
                 }
 
+                try
+                {
+                    acquired = mutex.WaitOne(TimeSpan.FromSeconds(15));
+                }
+                catch (AbandonedMutexException)
+                {
+                    // Previous owner terminated unexpectedly; we now safely own the mutex
+                    acquired = true;
+                }
+            }
+            catch
+            {
+                mutex?.Dispose();
+                mutex = null;
+                acquired = false;
+            }
+
+            return mutex;
+        }
+
+        private T ExecuteWithLock<T>(Func<T> func)
+        {
+            lock (_syncLock)
+            {
+                Mutex mutex = null;
+                bool acquired = false;
+                try
+                {
+                    mutex = AcquireCrossProcessMutex(out acquired);
+                    return func();
+                }
+                finally
+                {
+                    if (mutex != null)
+                    {
+                        if (acquired)
+                        {
+                            try { mutex.ReleaseMutex(); } catch { }
+                        }
+                        mutex.Dispose();
+                    }
+                }
+            }
+        }
+
+        private void ExecuteWithLock(Action action)
+        {
+            ExecuteWithLock(() =>
+            {
+                action();
+                return true;
+            });
+        }
+
+        public void EnsureDirectories()
+        {
+            bool applyAcl = !_directoriesInitialized;
+            EnsureDirectoryWithAcl(_baseDirectory, applyAcl);
+            EnsureDirectoryWithAcl(_historyDirectory, applyAcl);
+            EnsureDirectoryWithAcl(_catalogDirectory, applyAcl);
+            EnsureDirectoryWithAcl(_logsDirectory, applyAcl);
+            EnsureDirectoryWithAcl(JobLogsDirectory, applyAcl);
+            EnsureDirectoryWithAcl(_tempDirectory, applyAcl);
+            _directoriesInitialized = true;
+        }
+
+        private static void EnsureDirectoryWithAcl(string path, bool applyAclIfProgramData)
+        {
+            bool created = false;
+            if (!Directory.Exists(path))
+            {
+                Directory.CreateDirectory(path);
+                created = true;
+            }
+
+            if (!applyAclIfProgramData && !created)
+                return;
+
+            try
+            {
                 var commonData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-                bool isProgramData = !string.IsNullOrEmpty(commonData) && path.StartsWith(commonData, StringComparison.OrdinalIgnoreCase);
+                bool isProgramData = !string.IsNullOrEmpty(commonData) &&
+                                     path.StartsWith(commonData, StringComparison.OrdinalIgnoreCase);
 
                 if (isProgramData)
                 {
                     var dInfo = new DirectoryInfo(path);
                     var sec = dInfo.GetAccessControl();
 
-                    // LocalSystem: Full control
+                    // Disable inheritance and strip non-admin rules so standard users cannot read DPAPI config.json
+                    sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+                    var existingRules = sec.GetAccessRules(true, true, typeof(SecurityIdentifier));
+                    foreach (FileSystemAccessRule rule in existingRules)
+                    {
+                        sec.RemoveAccessRuleSpecific(rule);
+                    }
+
+                    // LocalSystem: FullControl
                     sec.AddAccessRule(new FileSystemAccessRule(
                         new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
                         FileSystemRights.FullControl,
@@ -84,7 +217,7 @@ namespace FtpSysPro.Core.Config
                         PropagationFlags.None,
                         AccessControlType.Allow));
 
-                    // Built-in Administrators: Full control
+                    // Built-in Administrators: FullControl
                     sec.AddAccessRule(new FileSystemAccessRule(
                         new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
                         FileSystemRights.FullControl,
@@ -92,106 +225,157 @@ namespace FtpSysPro.Core.Config
                         PropagationFlags.None,
                         AccessControlType.Allow));
 
-                    // Authenticated Users: Read and Execute, List, Read
-                    sec.AddAccessRule(new FileSystemAccessRule(
-                        new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
-                        FileSystemRights.ReadAndExecute | FileSystemRights.ListDirectory | FileSystemRights.Read,
-                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                        PropagationFlags.None,
-                        AccessControlType.Allow));
-
-                    // Built-in Users: Read and Execute, List, Read
-                    sec.AddAccessRule(new FileSystemAccessRule(
-                        new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
-                        FileSystemRights.ReadAndExecute | FileSystemRights.ListDirectory | FileSystemRights.Read,
-                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                        PropagationFlags.None,
-                        AccessControlType.Allow));
-
                     dInfo.SetAccessControl(sec);
                 }
             }
+            catch (UnauthorizedAccessException)
+            {
+                // Cannot change ACL when not running elevated; do not mask directory creation
+            }
             catch
             {
-                if (!Directory.Exists(path))
-                {
-                    Directory.CreateDirectory(path);
-                }
+                // Ignore ACL update errors on non-NTFS/unsupported filesystems
             }
         }
 
         public AppConfig LoadConfig()
         {
-            lock (_syncLock)
+            return ExecuteWithLock(LoadConfigUnlocked);
+        }
+
+        private AppConfig LoadConfigUnlocked()
+        {
+            var backup = _configFilePath + ".bak";
+
+            if (!File.Exists(_configFilePath))
             {
-                if (!File.Exists(_configFilePath))
+                if (File.Exists(backup))
                 {
-                    var fresh = new AppConfig();
-                    SaveConfig(fresh);
-                    return fresh;
+                    var recovered = TryReadConfigFile(backup);
+                    if (recovered != null)
+                        return recovered;
                 }
 
+                var fresh = new AppConfig();
+                SaveConfigUnlocked(fresh);
+                return fresh;
+            }
+
+            Exception lastIoError = null;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
                 try
                 {
-                    var json = File.ReadAllText(_configFilePath);
-                    var cfg = JsonConvert.DeserializeObject<AppConfig>(json) ?? new AppConfig();
-                    return cfg;
+                    var json = ReadAllTextShared(_configFilePath);
+                    var cfg = JsonConvert.DeserializeObject<AppConfig>(json, DeserializeSettings);
+                    if (cfg != null)
+                        return cfg;
+
+                    // Null JSON ("null" or empty file) -> try backup
+                    break;
                 }
-                catch
+                catch (JsonException)
                 {
-                    // If corrupted, try to restore from backup
-                    var backup = _configFilePath + ".bak";
-                    if (File.Exists(backup))
-                    {
-                        var json = File.ReadAllText(backup);
-                        return JsonConvert.DeserializeObject<AppConfig>(json) ?? new AppConfig();
-                    }
-                    return new AppConfig();
+                    // File is corrupted JSON -> fall back to .bak
+                    break;
                 }
+                catch (IOException ex)
+                {
+                    lastIoError = ex;
+                    Thread.Sleep(50 * (attempt + 1));
+                }
+            }
+
+            if (File.Exists(backup))
+            {
+                var recovered = TryReadConfigFile(backup);
+                if (recovered != null)
+                    return recovered;
+            }
+
+            if (lastIoError != null)
+            {
+                throw new IOException("Unable to read configuration file due to concurrent access: " + lastIoError.Message, lastIoError);
+            }
+
+            return new AppConfig();
+        }
+
+        private static AppConfig TryReadConfigFile(string path)
+        {
+            try
+            {
+                var json = ReadAllTextShared(path);
+                return JsonConvert.DeserializeObject<AppConfig>(json, DeserializeSettings);
+            }
+            catch
+            {
+                return null;
             }
         }
 
         public void SaveConfig(AppConfig config)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
+            ExecuteWithLock(() => SaveConfigUnlocked(config));
+        }
 
-            lock (_syncLock)
+        private void SaveConfigUnlocked(AppConfig config)
+        {
+            EnsureDirectories();
+            var json = JsonConvert.SerializeObject(config, Formatting.Indented);
+            WriteAtomic(_configFilePath, json, createBackup: true);
+        }
+
+        /// <summary>
+        /// Atomically loads the latest configuration under a cross-process lock, applies a mutation,
+        /// and persists the updated configuration without losing concurrent edits.
+        /// </summary>
+        public AppConfig UpdateConfig(Action<AppConfig> mutator)
+        {
+            if (mutator == null) throw new ArgumentNullException(nameof(mutator));
+
+            return ExecuteWithLock(() =>
             {
-                EnsureDirectories();
-                var json = JsonConvert.SerializeObject(config, Formatting.Indented);
-                WriteAtomic(_configFilePath, json);
-            }
+                var cfg = LoadConfigUnlocked();
+                mutator(cfg);
+                SaveConfigUnlocked(cfg);
+                return cfg;
+            });
         }
 
         public void SaveHistoryRecord(BackupRunResult result)
         {
             if (result == null) return;
 
-            lock (_syncLock)
+            ExecuteWithLock(() =>
             {
                 EnsureDirectories();
-                var jobHistDir = Path.Combine(_historyDirectory, Sanitize(result.JobId));
+                var jobHistDir = GetSafeChildPath(_historyDirectory, Sanitize(result.JobId));
                 if (!Directory.Exists(jobHistDir))
                     Directory.CreateDirectory(jobHistDir);
 
-                var file = Path.Combine(jobHistDir, $"{result.StartTimeUtc:yyyyMMdd_HHmmss}_{result.RunId}.json");
+                var safeRunId = Sanitize(string.IsNullOrEmpty(result.RunId) ? Guid.NewGuid().ToString("N") : result.RunId);
+                var file = GetSafeChildPath(jobHistDir, $"{result.StartTimeUtc:yyyyMMdd_HHmmss}_{safeRunId}.json");
                 var json = JsonConvert.SerializeObject(result, Formatting.Indented);
-                File.WriteAllText(file, json);
-            }
+                WriteAtomic(file, json, createBackup: false);
+            });
         }
 
         public List<BackupRunResult> LoadHistoryRecords(string jobId = null, int maxCount = 200)
         {
             var results = new List<BackupRunResult>();
-            lock (_syncLock)
+            if (maxCount <= 0) return results;
+
+            return ExecuteWithLock(() =>
             {
                 if (!Directory.Exists(_historyDirectory))
                     return results;
 
-                string[] files;
+                IEnumerable<string> files;
                 if (!string.IsNullOrEmpty(jobId))
                 {
-                    var jobHistDir = Path.Combine(_historyDirectory, Sanitize(jobId));
+                    var jobHistDir = GetSafeChildPath(_historyDirectory, Sanitize(jobId));
                     if (!Directory.Exists(jobHistDir))
                         return results;
                     files = Directory.GetFiles(jobHistDir, "*.json");
@@ -201,15 +385,16 @@ namespace FtpSysPro.Core.Config
                     files = Directory.GetFiles(_historyDirectory, "*.json", SearchOption.AllDirectories);
                 }
 
-                Array.Sort(files);
-                Array.Reverse(files); // Newest files first
+                // Sort by filename (yyyyMMdd_HHmmss_runId.json) descending so global history is truly chronological
+                var orderedFiles = files
+                    .OrderByDescending(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase);
 
-                foreach (var f in files)
+                foreach (var f in orderedFiles)
                 {
                     try
                     {
-                        var json = File.ReadAllText(f);
-                        var r = JsonConvert.DeserializeObject<BackupRunResult>(json);
+                        var json = ReadAllTextShared(f);
+                        var r = JsonConvert.DeserializeObject<BackupRunResult>(json, DeserializeSettings);
                         if (r != null)
                         {
                             results.Add(r);
@@ -222,21 +407,21 @@ namespace FtpSysPro.Core.Config
                         // Ignore corrupt history files
                     }
                 }
-            }
 
-            return results;
+                return results;
+            });
         }
 
         public void ClearHistory(string jobId = null)
         {
-            lock (_syncLock)
+            ExecuteWithLock(() =>
             {
                 if (!Directory.Exists(_historyDirectory))
                     return;
 
                 if (!string.IsNullOrEmpty(jobId))
                 {
-                    var jobHistDir = Path.Combine(_historyDirectory, Sanitize(jobId));
+                    var jobHistDir = GetSafeChildPath(_historyDirectory, Sanitize(jobId));
                     if (Directory.Exists(jobHistDir))
                     {
                         try { Directory.Delete(jobHistDir, true); } catch { }
@@ -252,37 +437,50 @@ namespace FtpSysPro.Core.Config
                     }
                     catch { }
                 }
-            }
+            });
         }
 
         public void DeleteJobData(string jobId)
         {
             if (string.IsNullOrEmpty(jobId)) return;
-            lock (_syncLock)
+
+            ExecuteWithLock(() =>
             {
+                var safeId = Sanitize(jobId);
+
                 // 1. Clear history records
-                ClearHistory(jobId);
+                var jobHistDir = GetSafeChildPath(_historyDirectory, safeId);
+                if (Directory.Exists(jobHistDir))
+                {
+                    try { Directory.Delete(jobHistDir, true); } catch { }
+                }
 
                 // 2. Clear job-specific log
-                ClearJobLog(jobId);
+                var logPath = GetSafeChildPath(JobLogsDirectory, $"{safeId}.log");
+                if (File.Exists(logPath))
+                {
+                    try { File.Delete(logPath); } catch { }
+                }
 
                 // 3. Clear catalog manifests
-                try
+                var catDir = GetSafeChildPath(_catalogDirectory, safeId);
+                if (Directory.Exists(catDir))
                 {
-                    var catDir = Path.Combine(_catalogDirectory, Sanitize(jobId));
-                    if (Directory.Exists(catDir))
-                    {
-                        Directory.Delete(catDir, true);
-                    }
+                    try { Directory.Delete(catDir, true); } catch { }
                 }
-                catch { }
-            }
+            });
         }
 
         public void CleanOrphanedJobData(IEnumerable<string> activeJobIds)
         {
-            var activeSet = new HashSet<string>(activeJobIds ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
-            lock (_syncLock)
+            // Never wipe everything if caller passed null (e.g. failed config load)
+            if (activeJobIds == null) return;
+
+            var activeSet = new HashSet<string>(
+                activeJobIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(Sanitize),
+                StringComparer.OrdinalIgnoreCase);
+
+            ExecuteWithLock(() =>
             {
                 try
                 {
@@ -323,13 +521,13 @@ namespace FtpSysPro.Core.Config
                     }
                 }
                 catch { }
-            }
+            });
         }
 
         public string GetJobLogFilePath(string jobId)
         {
             if (string.IsNullOrEmpty(jobId)) return null;
-            return Path.Combine(JobLogsDirectory, $"{Sanitize(jobId)}.log");
+            return GetSafeChildPath(JobLogsDirectory, $"{Sanitize(jobId)}.log");
         }
 
         public void AppendJobLog(string jobId, string jobName, string level, string message, DateTime? timestampUtc = null)
@@ -344,10 +542,7 @@ namespace FtpSysPro.Core.Config
                 if (tag.Length > 3) tag = tag.Substring(0, 3);
                 string line = $"{ts:yyyy-MM-dd HH:mm:ss.fff zzz} [{tag}] [Job '{jobName ?? jobId}'] {message}";
 
-                lock (_syncLock)
-                {
-                    File.AppendAllText(filePath, line + Environment.NewLine, System.Text.Encoding.UTF8);
-                }
+                ExecuteWithLock(() => AppendLineSharedWithRotation(filePath, line));
             }
             catch
             {
@@ -374,25 +569,32 @@ namespace FtpSysPro.Core.Config
                 string context = details.Count > 0 ? " [" + string.Join(", ", details) + "]" : "";
                 string line = $"{ts:yyyy-MM-dd HH:mm:ss} [{tag}] [RESTORE]{context} {message}";
 
-                lock (_syncLock)
-                {
-                    File.AppendAllText(RestoreLogFilePath, line + Environment.NewLine, System.Text.Encoding.UTF8);
-                }
+                ExecuteWithLock(() => AppendLineSharedWithRotation(RestoreLogFilePath, line));
             }
             catch { }
         }
 
         public string ReadRestoreLog(int maxLines = 1000)
         {
+            if (maxLines <= 0) return string.Empty;
             try
             {
-                lock (_syncLock)
+                if (!File.Exists(RestoreLogFilePath)) return string.Empty;
+
+                var tail = new Queue<string>(Math.Min(maxLines, 2048));
+                using (var fs = new FileStream(RestoreLogFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(fs, Encoding.UTF8))
                 {
-                    if (!File.Exists(RestoreLogFilePath)) return string.Empty;
-                    var lines = File.ReadAllLines(RestoreLogFilePath, System.Text.Encoding.UTF8);
-                    if (lines.Length <= maxLines) return string.Join(Environment.NewLine, lines);
-                    return string.Join(Environment.NewLine, lines.Skip(lines.Length - maxLines));
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (tail.Count >= maxLines)
+                            tail.Dequeue();
+                        tail.Enqueue(line);
+                    }
                 }
+
+                return string.Join(Environment.NewLine, tail);
             }
             catch
             {
@@ -405,14 +607,14 @@ namespace FtpSysPro.Core.Config
             if (string.IsNullOrEmpty(jobId)) return;
             try
             {
-                lock (_syncLock)
+                ExecuteWithLock(() =>
                 {
                     var filePath = GetJobLogFilePath(jobId);
                     if (File.Exists(filePath))
                     {
                         File.Delete(filePath);
                     }
-                }
+                });
             }
             catch { }
         }
@@ -425,104 +627,105 @@ namespace FtpSysPro.Core.Config
                 EnsureDirectories();
                 var filePath = GetJobLogFilePath(job.Id);
 
-                // If job log file already exists and has content, nothing to synthesize
+                // Quick non-locking check before taking cross-process lock
                 if (File.Exists(filePath) && new FileInfo(filePath).Length > 0)
-                {
                     return;
-                }
 
-                var lines = new List<string>();
-
-                // 1. Synthesize from existing history records
-                var historyRecords = LoadHistoryRecords(job.Id, 500);
-                if (historyRecords != null && historyRecords.Count > 0)
+                ExecuteWithLock(() =>
                 {
-                    // Reverse to chronological order (oldest to newest)
-                    var sortedRecords = new List<BackupRunResult>(historyRecords);
-                    sortedRecords.Reverse();
+                    if (File.Exists(filePath) && new FileInfo(filePath).Length > 0)
+                        return;
 
-                    foreach (var rec in sortedRecords)
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    var lines = new List<string>();
+
+                    // 1. Synthesize from existing history records
+                    var historyRecords = LoadHistoryRecordsUnlocked(job.Id, 500);
+                    if (historyRecords.Count > 0)
                     {
-                        var start = rec.StartTimeUtc.ToLocalTime();
-                        var end = rec.EndTimeUtc.ToLocalTime();
-                        string modeStr = rec.BackupType == BackupType.Full ? "Full" : "Incremental";
+                        historyRecords.Reverse(); // Chronological (oldest -> newest)
 
-                        lines.Add($"{start:yyyy-MM-dd HH:mm:ss.fff zzz} [INF] [Job '{job.Name}'] Bắt đầu sao lưu ({modeStr})...");
-                        if (!string.IsNullOrEmpty(rec.BackupSetName))
+                        foreach (var rec in historyRecords)
                         {
-                            lines.Add($"{start:yyyy-MM-dd HH:mm:ss.fff zzz} [INF] [Job '{job.Name}'] Bộ sao lưu: {rec.BackupSetName}");
-                        }
-                        if (rec.Warnings != null)
-                        {
-                            foreach (var w in rec.Warnings)
+                            var start = rec.StartTimeUtc.ToLocalTime();
+                            var end = rec.EndTimeUtc.ToLocalTime();
+                            string modeStr = rec.BackupType == BackupType.Full ? "Full" : "Incremental";
+
+                            AddUniqueLine(lines, seen, $"{start:yyyy-MM-dd HH:mm:ss.fff zzz} [INF] [Job '{job.Name}'] Bắt đầu sao lưu ({modeStr})...");
+                            if (!string.IsNullOrEmpty(rec.BackupSetName))
                             {
-                                string cleanW = w.Replace("\r\n", " ").Replace("\n", " ");
-                                lines.Add($"{start:yyyy-MM-dd HH:mm:ss.fff zzz} [WRN] [Job '{job.Name}'] Cảnh báo: {cleanW}");
+                                AddUniqueLine(lines, seen, $"{start:yyyy-MM-dd HH:mm:ss.fff zzz} [INF] [Job '{job.Name}'] Bộ sao lưu: {rec.BackupSetName}");
                             }
-                        }
-                        if (rec.Errors != null)
-                        {
-                            foreach (var err in rec.Errors)
+                            if (rec.Warnings != null)
                             {
-                                string cleanErr = err.Replace("\r\n", " ").Replace("\n", " ");
-                                lines.Add($"{end:yyyy-MM-dd HH:mm:ss.fff zzz} [ERR] [Job '{job.Name}'] Lỗi: {cleanErr}");
-                            }
-                        }
-
-                        string statusTag = rec.Status == JobExecutionStatus.Failed ? "ERR"
-                            : rec.Status == JobExecutionStatus.Warning ? "WRN" : "INF";
-
-                        string durStr = rec.Duration.TotalSeconds >= 1
-                            ? $"{(int)rec.Duration.TotalMinutes}m {rec.Duration.Seconds}s"
-                            : $"{rec.Duration.TotalSeconds:F1}s";
-
-                        lines.Add($"{end:yyyy-MM-dd HH:mm:ss.fff zzz} [{statusTag}] [Job '{job.Name}'] Hoàn tất với trạng thái {rec.Status}: {rec.Message} (Thời lượng: {durStr}, Đã quét: {rec.ScannedFiles:N0} tệp, Sao lưu: {rec.BackedUpFiles:N0} tệp)");
-                    }
-                }
-
-                // 2. Also check if there are any service-*.log lines matching this job
-                try
-                {
-                    if (Directory.Exists(_logsDirectory))
-                    {
-                        var serviceLogs = Directory.GetFiles(_logsDirectory, "service-*.log");
-                        Array.Sort(serviceLogs);
-                        foreach (var slog in serviceLogs)
-                        {
-                            foreach (var sline in File.ReadAllLines(slog))
-                            {
-                                if ((sline.IndexOf($"[Job '{job.Name}']", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     sline.IndexOf(job.Id, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     sline.IndexOf($"job '{job.Name}'", StringComparison.OrdinalIgnoreCase) >= 0) &&
-                                    !lines.Contains(sline))
+                                foreach (var w in rec.Warnings)
                                 {
-                                    lines.Add(sline);
+                                    string cleanW = (w ?? string.Empty).Replace("\r\n", " ").Replace("\n", " ");
+                                    AddUniqueLine(lines, seen, $"{start:yyyy-MM-dd HH:mm:ss.fff zzz} [WRN] [Job '{job.Name}'] Cảnh báo: {cleanW}");
+                                }
+                            }
+                            if (rec.Errors != null)
+                            {
+                                foreach (var err in rec.Errors)
+                                {
+                                    string cleanErr = (err ?? string.Empty).Replace("\r\n", " ").Replace("\n", " ");
+                                    AddUniqueLine(lines, seen, $"{end:yyyy-MM-dd HH:mm:ss.fff zzz} [ERR] [Job '{job.Name}'] Lỗi: {cleanErr}");
+                                }
+                            }
+
+                            string statusTag = rec.Status == JobExecutionStatus.Failed ? "ERR"
+                                : rec.Status == JobExecutionStatus.Warning ? "WRN" : "INF";
+
+                            string durStr = rec.Duration.TotalSeconds >= 1
+                                ? $"{(int)rec.Duration.TotalMinutes}m {rec.Duration.Seconds}s"
+                                : $"{rec.Duration.TotalSeconds:F1}s";
+
+                            AddUniqueLine(lines, seen,
+                                $"{end:yyyy-MM-dd HH:mm:ss.fff zzz} [{statusTag}] [Job '{job.Name}'] Hoàn tất với trạng thái {rec.Status}: {rec.Message} (Thời lượng: {durStr}, Đã quét: {rec.ScannedFiles:N0} tệp, Sao lưu: {rec.BackedUpFiles:N0} tệp)");
+                        }
+                    }
+
+                    // 2. Also pull matching lines from service-*.log using shared read (never locks active Serilog file)
+                    try
+                    {
+                        if (Directory.Exists(_logsDirectory))
+                        {
+                            var serviceLogs = Directory.GetFiles(_logsDirectory, "service-*.log");
+                            Array.Sort(serviceLogs, StringComparer.OrdinalIgnoreCase);
+                            foreach (var slog in serviceLogs)
+                            {
+                                using (var fs = new FileStream(slog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                                using (var reader = new StreamReader(fs, Encoding.UTF8))
+                                {
+                                    string sline;
+                                    while ((sline = reader.ReadLine()) != null)
+                                    {
+                                        if (sline.IndexOf($"[Job '{job.Name}']", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                            sline.IndexOf(job.Id, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                            sline.IndexOf($"job '{job.Name}'", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        {
+                                            AddUniqueLine(lines, seen, sline);
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                catch { }
+                    catch { }
 
-                if (lines.Count > 0)
-                {
-                    // Sort lines chronologically by leading timestamp
-                    lines.Sort((a, b) =>
+                    if (lines.Count > 0)
                     {
-                        if (a.Length >= 19 && b.Length >= 19 &&
-                            DateTime.TryParse(a.Substring(0, 19), out var dtA) &&
-                            DateTime.TryParse(b.Substring(0, 19), out var dtB))
-                        {
-                            return dtA.CompareTo(dtB);
-                        }
-                        return 0;
-                    });
+                        // Transitive key-based stable sort by leading timestamp (InvariantCulture)
+                        var ordered = lines
+                            .Select((text, index) => new { Text = text, Index = index, Key = TryExtractTimestamp(text) })
+                            .OrderBy(x => x.Key)
+                            .ThenBy(x => x.Index)
+                            .Select(x => x.Text)
+                            .ToList();
 
-                    lock (_syncLock)
-                    {
-                        File.WriteAllLines(filePath, lines, System.Text.Encoding.UTF8);
+                        WriteAtomic(filePath, string.Join(Environment.NewLine, ordered) + Environment.NewLine, createBackup: false);
                     }
-                }
+                });
             }
             catch (Exception ex)
             {
@@ -530,125 +733,298 @@ namespace FtpSysPro.Core.Config
             }
         }
 
+        private List<BackupRunResult> LoadHistoryRecordsUnlocked(string jobId, int maxCount)
+        {
+            var results = new List<BackupRunResult>();
+            var jobHistDir = GetSafeChildPath(_historyDirectory, Sanitize(jobId));
+            if (!Directory.Exists(jobHistDir))
+                return results;
+
+            var orderedFiles = Directory.GetFiles(jobHistDir, "*.json")
+                .OrderByDescending(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var f in orderedFiles)
+            {
+                try
+                {
+                    var json = ReadAllTextShared(f);
+                    var r = JsonConvert.DeserializeObject<BackupRunResult>(json, DeserializeSettings);
+                    if (r != null)
+                    {
+                        results.Add(r);
+                        if (results.Count >= maxCount)
+                            break;
+                    }
+                }
+                catch { }
+            }
+
+            return results;
+        }
+
+        private static void AddUniqueLine(List<string> lines, HashSet<string> seen, string line)
+        {
+            if (seen.Add(line))
+                lines.Add(line);
+        }
+
+        private static DateTime TryExtractTimestamp(string line)
+        {
+            if (!string.IsNullOrEmpty(line) && line.Length >= 19 &&
+                DateTime.TryParseExact(
+                    line.Substring(0, 19),
+                    "yyyy-MM-dd HH:mm:ss",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var dt))
+            {
+                return dt;
+            }
+            return DateTime.MaxValue;
+        }
+
         public void SaveLocalManifest(BackupSetManifest manifest)
         {
             if (manifest == null) return;
 
-            lock (_syncLock)
+            ExecuteWithLock(() =>
             {
-                var jobCatDir = Path.Combine(_catalogDirectory, Sanitize(manifest.JobId));
+                EnsureDirectories();
+                var jobCatDir = GetSafeChildPath(_catalogDirectory, Sanitize(manifest.JobId));
                 if (!Directory.Exists(jobCatDir))
                     Directory.CreateDirectory(jobCatDir);
 
-                var file = Path.Combine(jobCatDir, $"{manifest.BackupSetId}.manifest.json");
+                var safeSetId = Sanitize(manifest.BackupSetId);
+                var file = GetSafeChildPath(jobCatDir, $"{safeSetId}.manifest.json");
                 var json = JsonConvert.SerializeObject(manifest, Formatting.Indented);
-                File.WriteAllText(file, json);
-            }
+                WriteAtomic(file, json, createBackup: false);
+            });
+        }
+
+        public void DeleteLocalManifest(string jobId, string backupSetId)
+        {
+            if (string.IsNullOrEmpty(jobId) || string.IsNullOrEmpty(backupSetId)) return;
+
+            ExecuteWithLock(() =>
+            {
+                var jobCatDir = GetSafeChildPath(_catalogDirectory, Sanitize(jobId));
+                if (!Directory.Exists(jobCatDir))
+                    return;
+
+                var file = GetSafeChildPath(jobCatDir, $"{Sanitize(backupSetId)}.manifest.json");
+                if (File.Exists(file))
+                {
+                    try { File.Delete(file); } catch { }
+                }
+            });
         }
 
         public List<BackupSetManifest> LoadLocalManifests(string jobId)
         {
-            lock (_syncLock)
+            return ExecuteWithLock(() => LoadLocalManifestsUnlocked(jobId));
+        }
+
+        private List<BackupSetManifest> LoadLocalManifestsUnlocked(string jobId)
+        {
+            var list = new List<BackupSetManifest>();
+            if (string.IsNullOrEmpty(jobId))
+                return list;
+
+            var jobCatDir = GetSafeChildPath(_catalogDirectory, Sanitize(jobId));
+            if (!Directory.Exists(jobCatDir))
+                return list;
+
+            var files = Directory.GetFiles(jobCatDir, "*.manifest.json");
+            foreach (var f in files)
             {
-                var list = new List<BackupSetManifest>();
-                if (string.IsNullOrEmpty(jobId))
-                    return list;
-
-                var jobCatDir = Path.Combine(_catalogDirectory, Sanitize(jobId));
-                if (!Directory.Exists(jobCatDir))
-                    return list;
-
-                var files = Directory.GetFiles(jobCatDir, "*.manifest.json");
-                Array.Sort(files);
-                Array.Reverse(files);
-
-                foreach (var f in files)
+                try
                 {
-                    try
-                    {
-                        var json = File.ReadAllText(f);
-                        var m = JsonConvert.DeserializeObject<BackupSetManifest>(json);
-                        if (m != null)
-                            list.Add(m);
-                    }
-                    catch
-                    {
-                        // Ignore corrupt manifest files
-                    }
+                    var json = ReadAllTextShared(f);
+                    var m = JsonConvert.DeserializeObject<BackupSetManifest>(json, DeserializeSettings);
+                    if (m != null)
+                        list.Add(m);
                 }
-                return list.OrderByDescending(m => m.CreatedUtc).ToList();
+                catch
+                {
+                    // Ignore corrupt manifest files
+                }
             }
+
+            return list.OrderByDescending(m => m.CreatedUtc).ToList();
         }
 
         public BackupSetManifest LoadLatestLocalManifest(string jobId, BackupType? typeFilter = null)
         {
-            lock (_syncLock)
+            return ExecuteWithLock(() =>
             {
-                var jobCatDir = Path.Combine(_catalogDirectory, Sanitize(jobId));
-                if (!Directory.Exists(jobCatDir))
-                    return null;
+                var manifests = LoadLocalManifestsUnlocked(jobId);
+                if (typeFilter == null)
+                    return manifests.FirstOrDefault();
 
-                var files = Directory.GetFiles(jobCatDir, "*.manifest.json");
-                Array.Sort(files);
-                Array.Reverse(files);
+                return manifests.FirstOrDefault(m => m.BackupType == typeFilter.Value);
+            });
+        }
 
-                foreach (var f in files)
+        private static void AppendLineSharedWithRotation(string filePath, string line)
+        {
+            try
+            {
+                if (File.Exists(filePath) && new FileInfo(filePath).Length >= MaxIndividualLogBytes)
                 {
-                    try
+                    var oldPath = filePath + ".old";
+                    if (File.Exists(oldPath))
                     {
-                        var json = File.ReadAllText(f);
-                        var m = JsonConvert.DeserializeObject<BackupSetManifest>(json);
-                        if (m == null) continue;
-                        if (typeFilter == null || m.BackupType == typeFilter.Value)
-                            return m;
+                        try { File.Delete(oldPath); } catch { }
                     }
-                    catch
-                    {
-                        // Ignore corrupt manifest files
-                    }
+                    try { File.Move(filePath, oldPath); } catch { }
                 }
-                return null;
+            }
+            catch { }
+
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    using (var fs = new FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    using (var writer = new StreamWriter(fs, Utf8NoBom))
+                    {
+                        writer.WriteLine(line);
+                    }
+                    return;
+                }
+                catch (IOException) when (attempt < 2)
+                {
+                    Thread.Sleep(30 * (attempt + 1));
+                }
             }
         }
 
-        private static void WriteAtomic(string path, string content)
+        private static string ReadAllTextShared(string path)
         {
-            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            var backup = path + ".bak";
-
-            File.WriteAllText(temp, content);
-
-            if (File.Exists(path))
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(fs, Encoding.UTF8))
             {
-                try
-                {
-                    File.Copy(path, backup, true);
-                }
-                catch { }
+                return reader.ReadToEnd();
+            }
+        }
 
-                try
+        private static void WriteAtomic(string path, string content, bool createBackup)
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var backup = createBackup ? path + ".bak" : null;
+
+            try
+            {
+                using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(fs, Utf8NoBom))
                 {
-                    File.Replace(temp, path, null);
+                    writer.Write(content);
+                    writer.Flush();
+                    fs.Flush(true);
                 }
-                catch
+
+                if (File.Exists(path))
                 {
-                    // Fallback for filesystems that do not support replace
-                    File.Delete(path);
+                    Exception lastEx = null;
+                    for (int attempt = 0; attempt < 5; attempt++)
+                    {
+                        try
+                        {
+                            File.Replace(temp, path, backup, ignoreMetadataErrors: true);
+                            return;
+                        }
+                        catch (PlatformNotSupportedException)
+                        {
+                            break;
+                        }
+                        catch (IOException ex)
+                        {
+                            lastEx = ex;
+                            Thread.Sleep(50 * (attempt + 1));
+                        }
+                    }
+
+                    // Fallback only if File.Replace is unsupported; keep .bak intact before replacing
+                    if (createBackup)
+                    {
+                        try { File.Copy(path, backup, true); } catch { }
+                    }
+                    if (lastEx != null)
+                    {
+                        // Retry copy-overwrite rather than deleting path and leaving a zero-file gap
+                        File.Copy(temp, path, true);
+                        try { File.Delete(temp); } catch { }
+                        return;
+                    }
+
+                    File.Copy(temp, path, true);
+                    try { File.Delete(temp); } catch { }
+                }
+                else
+                {
                     File.Move(temp, path);
                 }
             }
-            else
+            catch
             {
-                File.Move(temp, path);
+                try
+                {
+                    if (File.Exists(temp))
+                        File.Delete(temp);
+                }
+                catch { }
+                throw;
             }
         }
 
-        private static string Sanitize(string input)
+        private static string GetSafeChildPath(string parentDirectory, string childName)
         {
-            if (string.IsNullOrEmpty(input)) return "default";
-            foreach (var c in Path.GetInvalidFileNameChars())
-                input = input.Replace(c, '_');
-            return input;
+            var fullParent = Path.GetFullPath(parentDirectory);
+            var fullParentWithSep = fullParent.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? fullParent
+                : fullParent + Path.DirectorySeparatorChar;
+
+            var combined = Path.GetFullPath(Path.Combine(fullParent, childName));
+            if (!combined.StartsWith(fullParentWithSep, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UnauthorizedAccessException($"Path traversal blocked: '{childName}' escapes '{parentDirectory}'.");
+            }
+
+            return combined;
+        }
+
+        public static string Sanitize(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return "default";
+
+            var sb = new StringBuilder(input.Length);
+            var invalidChars = Path.GetInvalidFileNameChars();
+            foreach (var c in input)
+            {
+                if (Array.IndexOf(invalidChars, c) >= 0 || c == '/' || c == '\\' || c == ':')
+                    sb.Append('_');
+                else
+                    sb.Append(c);
+            }
+
+            var cleaned = sb.ToString();
+            // Eliminate any path-traversal dot sequences
+            while (cleaned.Contains(".."))
+                cleaned = cleaned.Replace("..", "_");
+
+            cleaned = cleaned.Trim(' ', '.');
+            if (string.IsNullOrEmpty(cleaned))
+                return "default";
+
+            var baseName = Path.GetFileNameWithoutExtension(cleaned);
+            if (WindowsReservedNames.Contains(cleaned) || WindowsReservedNames.Contains(baseName))
+                cleaned = "_" + cleaned;
+
+            return cleaned;
         }
     }
 }

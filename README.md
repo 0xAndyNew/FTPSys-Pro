@@ -45,7 +45,8 @@
 3. **Kiểm tra & Ngăn ngừa tràn đĩa (Pre-flight Disk Space Check & Real-time Disk Full Stop)**: Đánh giá dung lượng trống trên cả ổ tạm (Temp) lẫn kho lưu trữ đích (Local/UNC) trước khi thực hiện. Đồng thời tự động dừng tác vụ và ghi nhận log an toàn ngay khi phát hiện ổ đĩa đích bị đầy trong quá trình sao lưu, ngăn chặn sự cố tê liệt hệ thống.
 4. **Tự động thử lại luỹ tiến (Exponential Backoff Auto-Retry)**: Khả năng chống chịu đứt gãy kết nối mạng chập chờn với chu kỳ thử lại thông minh (2s -> 4s -> 8s) cho FTP, SFTP và UNC share.
 5. **Dọn sạch dữ liệu khi xoá Job & Quét dọn mồ côi (Job Lifecycle & Orphan Cleanup - v1.2.5)**: Khi xoá Job, toàn bộ lịch sử chạy (`history/`), file log riêng (`logs/jobs/`) và catalog delta được dọn sạch hoàn toàn; tự động quét và xoá mọi dữ liệu còn sót lại của các Job đã xoá từ các phiên bản trước đó.
-6. **Tối ưu tốc độ sao lưu & Không sinh file rác tại đích (Zero-pollute Destination)**: Dữ liệu được sao lưu nguyên bản sang thư mục đích với buffer 1MB tối ưu tốc độ copy, không tạo file `manifest.json` hay bất kỳ tệp kê khai phụ nào làm rác thư mục lưu trữ đích.
+6. **Tối ưu tốc độ sao lưu & Không sinh file rác tại đích (Zero-pollute Destination)**: Dữ liệu được sao lưu nguyên bản sang thư mục đích với buffer 64 KB (tránh phân mảnh LOH), không tạo file `manifest.json` hay bất kỳ tệp kê khai phụ nào làm rác thư mục lưu trữ đích; toàn bộ trạng thái ảnh chụp tích lũy (`SnapshotFiles`) được lưu an toàn tại `catalog\{jobId}` cục bộ.
+7. **Nâng cấp bảo mật & ổn định toàn diện (v1.3.0)**: Khóa chặt Named Pipe IPC và `C:\ProgramData\FtpSysPro` chỉ cho `SYSTEM` + `Administrators` (chặn truy cập mạng/ẩn danh), chạy chuẩn 64-bit (`Prefer32Bit=false`) hỗ trợ VSS ổn định, streaming SFTP không ngốn RAM, dựng nhật ký RTF bất đồng bộ chống đơ giao diện, và nâng cấp `MailKit 4.16.0` + `SSH.NET 2026.0.1` vá các lỗ hổng CVE.
 
 ### 5. Lập lịch thực thi tự động & Tinh gọn (Flexible Scheduling)
 - Hỗ trợ cả định dạng giờ **24h** và **12h (AM/PM)** trực quan, tiện dụng.
@@ -87,7 +88,7 @@
 
   ┌────────────────────────────────┐       Named Pipe IPC (JSON-RPC)
   │    FtpSysPro.Manager.exe       │ ◄──────────────────────────────────┐
-  │  (WinForms System Tray App)    │   \\.\pipe\FtpSysPro.Pipe          │
+  │  (WinForms System Tray App)    │   \\.\pipe\FtpSysPro.Service.Pipe  │
   │  - Quản lý Backup Jobs         │   (Restricted to Admin & SYSTEM)   │
   │  - Live Size & Transfer Status │                                    │
   │  - Restore Wizard / Settings   │                                    │
@@ -108,7 +109,7 @@
      │     FtpSysPro.Core        │                                               │    C:\ProgramData\        │
      │  - Backup & Restore Engine│                                               │         FtpSysPro\        │
      │  - VSS Snapshot Context   │                                               │  - config.json (DPAPI)    │
-     │  - DiskSpaceChecker       │                                               │  - state.json             │
+     │  - DiskSpaceChecker       │                                               │  - history\{jobId}\       │
      │  - SHA-256 & RetryHelper  │                                               │  - catalog\{jobId}\       │
      │  - ZipArchive (AES-256)   │                                               │  - logs\                  │
      └─────────────┬─────────────┘                                               └───────────────────────────┘
@@ -156,7 +157,7 @@
   - **Thẻ 2: History (Lịch sử thực thi)**: Bảng lịch sử các lần chạy sao lưu của Job được chọn: Thời gian bắt đầu, thời lượng, chế độ (Full/Incr), trạng thái (Thành công/Cảnh báo/Lỗi), dung lượng sao lưu, số tệp, số cảnh báo/lỗi, thông điệp kết quả. Kèm các nút: *Làm mới, Xoá lịch sử, Xem chi tiết*.
   - **Thẻ 3: Log (Nhật ký vận hành)**: Trình xem log thời gian thực phong cách Notepad++ nhúng trực tiếp, hỗ trợ chọn file log, lọc Job, lọc mức độ (`INF`, `WRN`, `ERR`), tìm kiếm từ khóa, tự động làm mới mỗi 3s, tự cuộn, nút mở Notepad và mở thư mục chứa log.
   - **Tiến độ thời gian thực (Real-time Progress & Percent)**: Thanh tiến độ kèm tỷ lệ phần trăm (%) hiển thị trực quan ngay trên thanh trạng thái.
-  - **Khay hệ thống & Khởi chạy quyền Administrator**: Thu nhỏ ứng dụng vào khay hệ thống, hỗ trợ tùy chọn khởi chạy luôn với quyền Quản trị viên (Run as administrator).
+  - **Khay hệ thống & Quyền Quản trị viên (Administrator)**: Thu nhỏ ứng dụng vào khay hệ thống, khởi chạy chuẩn với quyền Quản trị viên (`requireAdministrator`) và tự khởi động cùng Windows qua Task Scheduler (`Highest Privileges`) để giao tiếp an toàn với Windows Service.
 - **Hỗ trợ song ngữ**: Chuyển đổi linh hoạt giữa **Tiếng Việt** và **English**.
 
 ---
@@ -179,18 +180,18 @@ cd D:\ftpsyspro
 ```
 
 Script sẽ tự động:
-1. Restore toàn bộ gói NuGet phụ thuộc (`FluentFTP`, `SSH.NET`, `SharpZipLib`, `MailKit`, `Newtonsoft.Json`, `Serilog`).
-2. Biên dịch Solution ở cấu hình `Release AnyCPU`.
-3. Chạy toàn bộ bộ kiểm thử tự động xUnit (50 tests).
-4. Tự động đóng gói bộ cài đặt `dist\FTPSys_Pro_Setup_v1.2.6.exe` bằng Inno Setup (nếu máy có Inno Setup 6).
+1. Dọn sạch bản build cũ và restore toàn bộ gói NuGet phụ thuộc (`FluentFTP`, `SSH.NET 2026.0.1`, `SharpZipLib`, `MailKit 4.16.0`, `Newtonsoft.Json`, `Serilog`).
+2. Biên dịch Solution ở cấu hình `Release AnyCPU` (64-bit, `Prefer32Bit=false`).
+3. Chạy toàn bộ bộ kiểm thử tự động xUnit (87 tests).
+4. Tự động đóng gói bộ cài đặt `dist\FTPSys_Pro_Setup_v1.3.0.exe` bằng Inno Setup (nếu máy có Inno Setup 6).
 
 ### 3. Cài đặt bộ phần mềm hoàn chỉnh
-1. Chạy file cài đặt `FTPSys_Pro_Setup_v1.2.6.exe` bằng quyền Administrator.
+1. Chạy file cài đặt `FTPSys_Pro_Setup_v1.3.0.exe` bằng quyền Administrator.
 2. Trình cài đặt sẽ:
    - Cài đặt các file nhị phân vào thư mục `C:\Program Files\FTPSys Pro\`.
-   - Tự động đăng ký và khởi chạy **Windows Service: `FtpSysProService`** (tự động bật cùng Windows).
-   - Đăng ký Scheduled Task khởi chạy **FTPSys Pro Manager** xuống khay hệ thống khi người dùng đăng nhập (có tuỳ chọn tích hợp Run as administrator).
-   - Tạo shortcut trên màn hình Desktop và Start Menu.
+   - Khóa quyền thư mục dữ liệu `C:\ProgramData\FtpSysPro\` chỉ dành cho `SYSTEM` và `Administrators`.
+   - Tự động đăng ký và khởi chạy **Windows Service: `FtpSysProService`** (tự động bật cùng Windows và tự phục hồi khi lỗi).
+   - Tạo shortcut trên màn hình Desktop và Start Menu (có thể bật khởi động cùng Windows qua Task Scheduler trong mục Cài đặt).
 
 ---
 

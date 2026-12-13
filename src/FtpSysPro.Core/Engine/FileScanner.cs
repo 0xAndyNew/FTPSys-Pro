@@ -24,6 +24,10 @@ namespace FtpSysPro.Core.Engine
 
     public static class FileScanner
     {
+        // Cloud placeholder attributes (OneDrive Files On-Demand)
+        private const FileAttributes RecallOnOpen = (FileAttributes)0x00040000;
+        private const FileAttributes RecallOnDataAccess = (FileAttributes)0x00400000;
+
         private static readonly HashSet<string> DefaultSystemFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "$RECYCLE.BIN",
@@ -46,7 +50,8 @@ namespace FtpSysPro.Core.Engine
         public static ScanResult Scan(
             IEnumerable<string> sourceDirectories,
             IEnumerable<string> excludePatterns,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Func<string, string> shadowDirectoryMapper = null)
         {
             var result = new ScanResult();
             var compiledPatterns = CompilePatterns(excludePatterns);
@@ -57,7 +62,7 @@ namespace FtpSysPro.Core.Engine
                 foreach (var dir in sourceDirectories)
                 {
                     if (!string.IsNullOrWhiteSpace(dir))
-                        validRoots.Add(dir);
+                        validRoots.Add(dir.Trim());
                 }
             }
 
@@ -72,7 +77,7 @@ namespace FtpSysPro.Core.Engine
                     var name = Path.GetFileName(clean);
                     if (string.IsNullOrEmpty(name))
                     {
-                        // Drive root e.g. D: -> Drive_D
+                        // Drive root e.g. D: -> D_Drive
                         name = clean.Replace(":", "_Drive").Replace("\\", "").Replace("/", "");
                     }
                     var uniqueName = name;
@@ -90,7 +95,21 @@ namespace FtpSysPro.Core.Engine
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (!Directory.Exists(root))
+                string scanRoot = root;
+                if (shadowDirectoryMapper != null)
+                {
+                    try
+                    {
+                        var mapped = shadowDirectoryMapper(root);
+                        if (!string.IsNullOrEmpty(mapped) && Directory.Exists(mapped))
+                        {
+                            scanRoot = mapped;
+                        }
+                    }
+                    catch { }
+                }
+
+                if (!Directory.Exists(scanRoot))
                 {
                     result.Warnings.Add($"Source directory does not exist or is inaccessible: {root}");
                     continue;
@@ -102,24 +121,27 @@ namespace FtpSysPro.Core.Engine
                     folderPrefix = prefix;
                 }
 
-                ScanDirectoryRecursive(root, root, folderPrefix, compiledPatterns, result, cancellationToken);
+                ScanDirectoryRecursive(root, scanRoot, scanRoot, folderPrefix, compiledPatterns, result, cancellationToken);
             }
 
             return result;
         }
 
         private static void ScanDirectoryRecursive(
-            string root,
+            string originalRoot,
+            string scanRoot,
             string currentDir,
             string folderPrefix,
-            List<Regex> excludePatterns,
+            List<(Regex Regex, bool MatchRelativePath)> excludePatterns,
             ScanResult result,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Skip reparse points (junctions, directory symbolic links) to prevent infinite loops and recursive traps
-            if (!string.Equals(currentDir, root, StringComparison.OrdinalIgnoreCase))
+            bool isRootDir = string.Equals(currentDir, scanRoot, StringComparison.OrdinalIgnoreCase);
+
+            // Skip reparse points (junctions, directory symbolic links) beneath root to prevent infinite loops
+            if (!isRootDir)
             {
                 try
                 {
@@ -133,12 +155,16 @@ namespace FtpSysPro.Core.Engine
                 {
                     return;
                 }
-            }
 
-            // Check if directory itself is excluded or special system volume directory
-            var dirName = Path.GetFileName(currentDir.TrimEnd('\\', '/'));
-            if (!string.IsNullOrEmpty(dirName) && (DefaultSystemFolders.Contains(dirName) || IsExcluded(dirName, excludePatterns)))
-                return;
+                // Only apply directory exclusions to subdirectories, NEVER to the explicitly selected source root itself
+                var dirName = Path.GetFileName(currentDir.TrimEnd('\\', '/'));
+                var dirRel = GetRelativePath(scanRoot, currentDir).Replace('\\', '/');
+                if (!string.IsNullOrEmpty(dirName) &&
+                    (DefaultSystemFolders.Contains(dirName) || IsExcluded(dirName, dirRel, excludePatterns)))
+                {
+                    return;
+                }
+            }
 
             string[] subDirs = null;
             string[] files = null;
@@ -168,21 +194,31 @@ namespace FtpSysPro.Core.Engine
                     cancellationToken.ThrowIfCancellationRequested();
 
                     var fileName = Path.GetFileName(file);
-                    if (DefaultSystemFiles.Contains(fileName) || IsExcluded(fileName, excludePatterns))
+                    var relPathWithoutPrefix = GetRelativePath(scanRoot, file);
+                    var normRelForMatch = relPathWithoutPrefix.Replace('\\', '/');
+
+                    if (DefaultSystemFiles.Contains(fileName) || IsExcluded(fileName, normRelForMatch, excludePatterns))
                         continue;
 
                     try
                     {
                         var fi = new FileInfo(file);
-                        var relPath = GetRelativePath(root, file);
-                        if (!string.IsNullOrEmpty(folderPrefix))
+                        var attrs = fi.Attributes;
+
+                        // Skip cloud-only OneDrive placeholders to prevent triggering unexpected cloud downloads/timeouts
+                        if ((attrs & (FileAttributes.Offline | RecallOnOpen | RecallOnDataAccess)) != 0)
                         {
-                            relPath = Path.Combine(folderPrefix, relPath);
+                            result.Warnings.Add($"Skipped cloud-only/offline placeholder file '{relPathWithoutPrefix}'.");
+                            continue;
                         }
+
+                        var relPath = !string.IsNullOrEmpty(folderPrefix)
+                            ? Path.Combine(folderPrefix, relPathWithoutPrefix)
+                            : relPathWithoutPrefix;
 
                         result.Files.Add(new ScannedFile
                         {
-                            SourceRoot = root,
+                            SourceRoot = originalRoot,
                             FullPath = file,
                             RelativePath = relPath,
                             SizeBytes = fi.Length,
@@ -192,7 +228,6 @@ namespace FtpSysPro.Core.Engine
                     }
                     catch (Exception ex)
                     {
-                        // File locked or inaccessible
                         result.Warnings.Add($"Cannot access file '{file}': {ex.Message}");
                     }
                 }
@@ -202,46 +237,59 @@ namespace FtpSysPro.Core.Engine
             {
                 foreach (var subDir in subDirs)
                 {
-                    ScanDirectoryRecursive(root, subDir, folderPrefix, excludePatterns, result, cancellationToken);
+                    ScanDirectoryRecursive(originalRoot, scanRoot, subDir, folderPrefix, excludePatterns, result, cancellationToken);
                 }
             }
         }
 
         private static string GetRelativePath(string root, string fullPath)
         {
-            root = root.TrimEnd('\\', '/');
-            if (fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            var cleanRoot = root.TrimEnd('\\', '/');
+            if (fullPath.StartsWith(cleanRoot, StringComparison.OrdinalIgnoreCase))
             {
-                var rel = fullPath.Substring(root.Length).TrimStart('\\', '/');
-                return rel;
+                var remainder = fullPath.Substring(cleanRoot.Length);
+                if (remainder.Length == 0 || remainder[0] == '\\' || remainder[0] == '/')
+                {
+                    return remainder.TrimStart('\\', '/');
+                }
             }
             return Path.GetFileName(fullPath);
         }
 
-        private static bool IsExcluded(string name, List<Regex> patterns)
+        private static bool IsExcluded(string name, string relativePathForwardSlash, List<(Regex Regex, bool MatchRelativePath)> patterns)
         {
             foreach (var p in patterns)
             {
-                if (p.IsMatch(name))
-                    return true;
+                if (p.MatchRelativePath)
+                {
+                    if (p.Regex.IsMatch(relativePathForwardSlash))
+                        return true;
+                }
+                else
+                {
+                    if (p.Regex.IsMatch(name))
+                        return true;
+                }
             }
             return false;
         }
 
-        private static List<Regex> CompilePatterns(IEnumerable<string> patterns)
+        private static List<(Regex Regex, bool MatchRelativePath)> CompilePatterns(IEnumerable<string> patterns)
         {
-            var list = new List<Regex>();
+            var list = new List<(Regex, bool)>();
             if (patterns == null) return list;
 
             foreach (var p in patterns)
             {
                 if (string.IsNullOrWhiteSpace(p)) continue;
-                var trimmed = p.Trim();
-                // Convert wildcard glob to regex: *.tmp -> ^.*\.tmp$
-                var regex = "^" + Regex.Escape(trimmed)
+                var trimmed = p.Trim().Replace('\\', '/').TrimStart('/');
+                bool matchRelativePath = trimmed.Contains("/");
+
+                // Avoid RegexOptions.Compiled to prevent permanent Dynamic IL assembly leaks in long-running service
+                var regexPattern = "^" + Regex.Escape(trimmed)
                     .Replace(@"\*", ".*")
                     .Replace(@"\?", ".") + "$";
-                list.Add(new Regex(regex, RegexOptions.IgnoreCase | RegexOptions.Compiled));
+                list.Add((new Regex(regexPattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2)), matchRelativePath));
             }
             return list;
         }

@@ -1,8 +1,10 @@
-; Script generated for FTPSys Pro Backup Solution
+﻿; Script generated for FTPSys Pro Backup Solution
 ; Requires Inno Setup 6 (free from jrsoftware.org)
 
 #define MyAppName "FTPSys Pro"
-#define MyAppVersion "1.3.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.3.0"
+#endif
 #define MyAppPublisher "0xAndyNew"
 #define MyAppURL "https://github.com/0xAndyNew/FTPSys-Pro"
 #define MyAppExeName "FtpSysPro.Manager.exe"
@@ -36,13 +38,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Dirs]
-Name: "{commonappdata}\FtpSysPro"; Permissions: users-modify
-Name: "{commonappdata}\FtpSysPro\logs"; Permissions: users-modify
+; Restricted strictly to SYSTEM + Administrators (ConfigStore enforces NTFS ACL protection on startup)
+Name: "{commonappdata}\FtpSysPro"; Permissions: admins-full
+Name: "{commonappdata}\FtpSysPro\logs"; Permissions: admins-full
 
 [Files]
-; Core, Service, and Manager output binaries from Release build
-Source: "..\src\FtpSysPro.Service\bin\Release\net48\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\src\FtpSysPro.Manager\bin\Release\net48\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Core, Service, and Manager output binaries from Release build (exclude debug symbols & XML docs)
+Source: "..\src\FtpSysPro.Service\bin\Release\net48\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml"; Flags: replacesameversion recursesubdirs createallsubdirs
+Source: "..\src\FtpSysPro.Manager\bin\Release\net48\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml"; Flags: replacesameversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
@@ -50,78 +53,30 @@ Name: "{group}\Gỡ cài đặt {#MyAppName}"; Filename: "{uninstallexe}"; Worki
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-; Install Windows Service using .NET InstallUtil / Service --install
+; Install Windows Service using Service --install
 Filename: "{app}\{#MyServiceExeName}"; Parameters: "--install"; Flags: runhidden; StatusMsg: "Đang cài đặt Windows Service..."
 ; Start Windows Service
 Filename: "sc.exe"; Parameters: "start FtpSysProService"; Flags: runhidden; StatusMsg: "Đang khởi động Windows Service..."
-; Run Manager at end of setup with elevated admin privileges using ShellExecuteEx (shellexec prevents code 740 elevation error)
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Parameters: "{code:GetLaunchParameters}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent shellexec
+; Launch Manager at end of setup (manifest requests requireAdministrator; shellexec avoids Win32 error 740)
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
-; Stop and uninstall Manager auto-start task if present
+; Remove Manager auto-start scheduled tasks if present
 Filename: "schtasks.exe"; Parameters: "/Delete /TN ""FTPSys Pro Manager Startup"" /F"; Flags: runhidden; RunOnceId: "DelStartupTask"
 Filename: "schtasks.exe"; Parameters: "/Delete /TN ""FtpSysPro Manager Startup"" /F"; Flags: runhidden; RunOnceId: "DelStartupTaskOld"
 ; Terminate running Manager
 Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillManager"
-; Stop Windows Service
+; Stop and uninstall Windows Service
 Filename: "sc.exe"; Parameters: "stop FtpSysProService"; Flags: runhidden; RunOnceId: "StopService"
-; Uninstall Windows Service
 Filename: "{app}\{#MyServiceExeName}"; Parameters: "--uninstall"; Flags: runhidden; RunOnceId: "UninstallService"
+; Fallback delete in case --uninstall failed or binary was damaged
+Filename: "sc.exe"; Parameters: "delete FtpSysProService"; Flags: runhidden; RunOnceId: "DeleteServiceFallback"
+
+[UninstallDelete]
+Type: files; Name: "{app}\*.InstallLog"
+Type: files; Name: "{app}\*.InstallState"
 
 [Code]
-var
-  RunAsAdminCheckbox: TNewCheckBox;
-
-procedure RunListClick(Sender: TObject);
-begin
-  if (WizardForm.RunList <> nil) and (WizardForm.RunList.Items.Count > 0) and (RunAsAdminCheckbox <> nil) then
-  begin
-    RunAsAdminCheckbox.Enabled := WizardForm.RunList.Checked[0];
-  end;
-end;
-
-procedure InitializeWizard();
-begin
-  RunAsAdminCheckbox := TNewCheckBox.Create(WizardForm);
-  RunAsAdminCheckbox.Parent := WizardForm.FinishedPage;
-  RunAsAdminCheckbox.Caption := 'Chạy với quyền Quản trị viên (Run as administrator)';
-  RunAsAdminCheckbox.Checked := False;
-end;
-
-procedure CurPageChanged(CurPageID: Integer);
-begin
-  if CurPageID = wpFinished then
-  begin
-    if (WizardForm.RunList <> nil) and (RunAsAdminCheckbox <> nil) then
-    begin
-      // Inno Setup default RunList has Height=221 in modern style, which pushes controls offscreen.
-      // Explicitly resize RunList to fit only its single postinstall item (~26px).
-      WizardForm.RunList.Height := ScaleY(26);
-
-      RunAsAdminCheckbox.Left := WizardForm.RunList.Left;
-      RunAsAdminCheckbox.Top := WizardForm.RunList.Top + WizardForm.RunList.Height + ScaleY(6);
-      RunAsAdminCheckbox.Width := WizardForm.RunList.Width;
-      RunAsAdminCheckbox.Height := ScaleY(24);
-      RunAsAdminCheckbox.Font := WizardForm.FinishedLabel.Font;
-      RunAsAdminCheckbox.BringToFront;
-
-      WizardForm.RunList.OnClickCheck := @RunListClick;
-      WizardForm.RunList.OnClick := @RunListClick;
-      if WizardForm.RunList.Items.Count > 0 then
-        RunAsAdminCheckbox.Enabled := WizardForm.RunList.Checked[0];
-    end;
-  end;
-end;
-
-function GetLaunchParameters(Param: String): String;
-begin
-  if (WizardForm.RunList <> nil) and (WizardForm.RunList.Items.Count > 0) and
-     (WizardForm.RunList.Checked[0]) and (RunAsAdminCheckbox <> nil) and (RunAsAdminCheckbox.Checked) then
-    Result := '--admin'
-  else
-    Result := '';
-end;
-
 // Check .NET Framework 4.8 presence
 function IsDotNet48Detected(): Boolean;
 var
@@ -140,13 +95,47 @@ begin
     Result := False;
 end;
 
+// Check if a process is still running using tasklist
+function IsProcessRunning(const ExeName: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  if Exec(ExpandConstant('{cmd}'), '/C tasklist /FI "IMAGENAME eq ' + ExeName + '" /NH | find /I "' + ExeName + '" >nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := (ResultCode = 0);
+end;
+
+// Stop FtpSysProService and wait up to 20 seconds for the service executable to fully exit
+procedure StopServiceAndWait();
+var
+  ResultCode: Integer;
+  Attempts: Integer;
+begin
+  Exec('sc.exe', 'stop FtpSysProService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Attempts := 0;
+  while (Attempts < 40) and IsProcessRunning('{#MyServiceExeName}') do
+  begin
+    Sleep(500);
+    Attempts := Attempts + 1;
+  end;
+
+  if IsProcessRunning('{#MyServiceExeName}') then
+  begin
+    Exec('taskkill.exe', '/F /IM {#MyServiceExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(500);
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 begin
   if not IsDotNet48Detected() then
   begin
-    MsgBox('Máy tính của bạn chưa có Microsoft .NET Framework 4.8 trở lên.' + #13#10 +
-           'Vui lòng tải và cài đặt .NET Framework 4.8 từ trang chủ Microsoft trước khi cài đặt FtpSysPro.' + #13#10 + #13#10 +
-           'Microsoft .NET Framework 4.8 is required. Please install it before running setup.', mbCriticalError, MB_OK);
+    SuppressibleMsgBox(
+      'Máy tính của bạn chưa có Microsoft .NET Framework 4.8 trở lên.' + #13#10 +
+      'Vui lòng tải và cài đặt .NET Framework 4.8 từ trang chủ Microsoft trước khi cài đặt FTPSys Pro.' + #13#10 + #13#10 +
+      'Microsoft .NET Framework 4.8 is required. Please install it before running setup.',
+      mbCriticalError, MB_OK, IDOK);
     Result := False;
   end
   else
@@ -157,19 +146,31 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
-  // Stop existing Windows Service if running so binaries can be overwritten cleanly
-  Exec('sc.exe', 'stop FtpSysProService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  // Terminate any running Manager instance so binaries and mutex are freed
+  // Terminate running Manager instance first so binaries and mutex are freed
   Exec('taskkill.exe', '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // Stop existing Windows Service and wait until the process has fully exited
+  StopServiceAndWait();
   Result := '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
 begin
-  if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usUninstall then
   begin
-    if MsgBox('Bạn có muốn xoá toàn bộ dữ liệu cấu hình và lịch sử sao lưu trong C:\ProgramData\FtpSysPro không?' + #13#10 +
-              'Do you want to delete all configuration and backup history data in C:\ProgramData\FtpSysPro?', mbConfirmation, MB_YESNO) = IDYES then
+    // Ensure processes are fully stopped before Inno Setup removes files
+    Exec('taskkill.exe', '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    StopServiceAndWait();
+    // Clean legacy HKCU Run registry entry if present
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'FTPSys Pro Manager');
+  end
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    if SuppressibleMsgBox(
+         'Bạn có muốn xoá toàn bộ dữ liệu cấu hình và lịch sử sao lưu trong ' + ExpandConstant('{commonappdata}\FtpSysPro') + ' không?' + #13#10 +
+         'Do you want to delete all configuration and backup history data in ' + ExpandConstant('{commonappdata}\FtpSysPro') + '?',
+         mbConfirmation, MB_YESNO, IDNO) = IDYES then
     begin
       DelTree(ExpandConstant('{commonappdata}\FtpSysPro'), True, True, True);
     end;

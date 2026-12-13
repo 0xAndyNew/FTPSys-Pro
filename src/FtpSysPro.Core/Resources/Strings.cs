@@ -1,26 +1,35 @@
+using System;
 using System.Globalization;
+using System.Reflection;
 using System.Threading;
 
 namespace FtpSysPro.Core.Resources
 {
     public static class Strings
     {
-        private static string _currentLanguage = "en";
+        private static volatile string _currentLanguage = "en";
 
-        public static bool IsVi => string.Equals(_currentLanguage, "vi", System.StringComparison.OrdinalIgnoreCase);
+        public static bool IsVi => string.Equals(_currentLanguage, "vi", StringComparison.OrdinalIgnoreCase);
 
         public static void SetLanguage(string lang)
         {
-            _currentLanguage = string.Equals(lang, "vi", System.StringComparison.OrdinalIgnoreCase) ? "vi" : "en";
-            var cultureName = IsVi ? "vi-VN" : "en-US";
-            var culture = new CultureInfo(cultureName);
-            Thread.CurrentThread.CurrentCulture = culture;
+            bool useVi = !string.IsNullOrWhiteSpace(lang) &&
+                         lang.Trim().StartsWith("vi", StringComparison.OrdinalIgnoreCase);
+            _currentLanguage = useVi ? "vi" : "en";
+            var culture = new CultureInfo(useVi ? "vi-VN" : "en-US");
+            // Update UI culture only so numeric/date serialization and parsing remain invariant-safe
             Thread.CurrentThread.CurrentUICulture = culture;
-            CultureInfo.DefaultThreadCurrentCulture = culture;
             CultureInfo.DefaultThreadCurrentUICulture = culture;
         }
 
-        public static string AppVersion => "1.3.0";
+        public static string AppVersion
+        {
+            get
+            {
+                var v = Assembly.GetExecutingAssembly().GetName().Version;
+                return v != null ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.3.0";
+            }
+        }
         public static string AppName => IsVi ? "FTPSys Pro - Sao lưu Dữ liệu Doanh nghiệp" : "FTPSys Pro - Enterprise Backup & Recovery";
 
         // Navigation / Tabs
@@ -341,5 +350,15 @@ namespace FtpSysPro.Core.Resources
         public static string RootFolderAllData => IsVi ? "(Toàn bộ dữ liệu)" : "(All data / Root)";
         public static string RequireRestorePointFirst => IsVi ? "Vui lòng chọn một điểm phục hồi ở Bước 2 trước." : "Please select a restore point in Step 2 first.";
         public static string NoSubFoldersFound => IsVi ? "Bản sao lưu này không chứa thư mục con (chỉ có các tệp ở thư mục gốc)." : "This backup set contains no subfolders (files at root only).";
+
+        // Additional UI / Log / History Detail / Tray Keys
+        public static string LevelInfo => IsVi ? "Thông tin" : "Information";
+        public static string DetailRunId => IsVi ? "Mã lần chạy (Run ID)" : "Run ID";
+        public static string DetailEndTime => IsVi ? "Thời điểm kết thúc" : "End Time";
+        public static string DetailScannedFiles => IsVi ? "Số tệp đã quét" : "Scanned Files";
+        public static string DetailDeletedFiles => IsVi ? "Số tệp đã xóa" : "Deleted Files";
+        public static string DetailErrorsWarnings => IsVi ? "Lỗi / Cảnh báo" : "Errors / Warnings";
+        public static string TrayBalloonWarning => IsVi ? "Sao lưu hoàn tất với cảnh báo" : "Backup Completed with Warnings";
+        public static string TrayBalloonCancelled => IsVi ? "Sao lưu đã bị hủy" : "Backup Cancelled";
     }
 }

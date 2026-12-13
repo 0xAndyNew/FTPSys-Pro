@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 namespace FtpSysPro.Core.Models
 {
@@ -16,6 +17,13 @@ namespace FtpSysPro.Core.Models
         public bool MinimizeToTrayOnClose { get; set; } = true;
         public bool ShowNotificationsOnSuccess { get; set; } = true;
         public bool ShowNotificationsOnError { get; set; } = true;
+
+        public AppSettings Clone()
+        {
+            var json = JsonConvert.SerializeObject(this);
+            var settings = new JsonSerializerSettings { ObjectCreationHandling = ObjectCreationHandling.Replace };
+            return JsonConvert.DeserializeObject<AppSettings>(json, settings) ?? new AppSettings();
+        }
     }
 
     public class SmtpSettings
@@ -35,6 +43,8 @@ namespace FtpSysPro.Core.Models
     {
         public int Version { get; set; } = 1;
         public AppSettings Settings { get; set; } = new AppSettings();
+
+        [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
         public List<BackupJob> Jobs { get; set; } = new List<BackupJob>();
     }
 }

@@ -1,10 +1,32 @@
+using System;
+using System.Globalization;
+using System.Threading;
 using FtpSysPro.Core.Resources;
 using Xunit;
 
 namespace FtpSysPro.Core.Tests
 {
-    public class LocalizationTests
+    [CollectionDefinition("Localization", DisableParallelization = true)]
+    public class LocalizationCollectionDefinition { }
+
+    [Collection("Localization")]
+    public class LocalizationTests : IDisposable
     {
+        private readonly bool _originalIsVi;
+        private readonly CultureInfo _originalUiCulture;
+
+        public LocalizationTests()
+        {
+            _originalIsVi = Strings.IsVi;
+            _originalUiCulture = Thread.CurrentThread.CurrentUICulture;
+        }
+
+        public void Dispose()
+        {
+            Strings.SetLanguage(_originalIsVi ? "vi" : "en");
+            Thread.CurrentThread.CurrentUICulture = _originalUiCulture;
+        }
+
         [Fact]
         public void DefaultOrEnglish_ReturnsEnglishStrings()
         {
@@ -26,12 +48,17 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal("Incremental", Strings.ModeIncrementalShort);
             Assert.Equal("ZIP Compression (Level: 5)", Strings.DetailZipLevel(5));
             Assert.Equal("Direct Copy (Uncompressed)", Strings.DetailDirectCopy);
+            Assert.False(string.IsNullOrWhiteSpace(Strings.AppVersion));
+            Assert.Equal("1.3.0", Strings.AppVersion);
         }
 
-        [Fact]
-        public void Vietnamese_ReturnsVietnameseStrings()
+        [Theory]
+        [InlineData("vi")]
+        [InlineData("vi-VN")]
+        [InlineData("VI")]
+        public void Vietnamese_ReturnsVietnameseStrings(string langTag)
         {
-            Strings.SetLanguage("vi");
+            Strings.SetLanguage(langTag);
 
             Assert.True(Strings.IsVi);
             Assert.Equal("FTPSys Pro - Sao lưu Dữ liệu Doanh nghiệp", Strings.AppName);
@@ -49,9 +76,6 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal("Gia tăng", Strings.ModeIncrementalShort);
             Assert.Equal("Nén đóng gói .ZIP (Mức: 5)", Strings.DetailZipLevel(5));
             Assert.Equal("Sao chép trực tiếp (Không nén)", Strings.DetailDirectCopy);
-
-            // Clean up: Reset to English default
-            Strings.SetLanguage("en");
         }
 
         [Fact]

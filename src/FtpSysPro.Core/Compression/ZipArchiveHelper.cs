@@ -1,22 +1,32 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
-using ICSharpCode.SharpZipLib.Core;
 using ICSharpCode.SharpZipLib.Zip;
 
 namespace FtpSysPro.Core.Compression
 {
+    public class ZipExtractResult
+    {
+        public int FilesExtracted { get; set; }
+        public long BytesExtracted { get; set; }
+    }
+
     public static class ZipArchiveHelper
     {
+        private const long ProgressReportByteThreshold = 1024 * 1024; // 1 MB
+        private const long ProgressReportIntervalMs = 150;
+
         public static void CreateZipArchive(
             string outputZipPath,
             IEnumerable<Engine.ScannedFile> files,
             int compressionLevel = 5,
             string password = null,
             IProgress<long> progress = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            List<string> warnings = null)
         {
             var dir = Path.GetDirectoryName(outputZipPath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -34,40 +44,19 @@ namespace FtpSysPro.Core.Compression
 
                 byte[] buffer = new byte[81920];
                 long totalBytesWritten = 0;
+                long lastReportedBytes = 0;
+                var sw = Stopwatch.StartNew();
+                long lastReportMs = 0;
 
                 foreach (var file in files)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    // Convert Windows backslashes to standard ZIP forward slashes
-                    var entryName = ZipEntry.CleanName(file.RelativePath.Replace('\\', '/'));
-                    var newEntry = new ZipEntry(entryName)
-                    {
-                        DateTime = file.LastWriteTimeUtc.ToLocalTime(),
-                        Size = file.SizeBytes
-                    };
-
-                    if (!string.IsNullOrEmpty(password))
-                    {
-                        // AES-256 encryption via SharpZipLib
-                        newEntry.AESKeySize = 256;
-                    }
-
+                    // Open source file BEFORE calling PutNextEntry so an unreadable/locked file never corrupts the ZIP stream
+                    FileStream fileStream = null;
                     try
                     {
-                        using (var fileStream = new FileStream(file.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                        {
-                            zipStream.PutNextEntry(newEntry);
-                            int bytesRead;
-                            while ((bytesRead = fileStream.Read(buffer, 0, buffer.Length)) > 0)
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                zipStream.Write(buffer, 0, bytesRead);
-                                totalBytesWritten += bytesRead;
-                                progress?.Report(totalBytesWritten);
-                            }
-                            zipStream.CloseEntry();
-                        }
+                        fileStream = new FileStream(file.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, FileOptions.SequentialScan);
                     }
                     catch (OperationCanceledException)
                     {
@@ -75,9 +64,52 @@ namespace FtpSysPro.Core.Compression
                     }
                     catch (Exception ex)
                     {
-                        // If file cannot be read during zip creation, log warning and continue so remaining files can be compressed
-                        Serilog.Log.Warning("[ZipArchiveHelper] Không thể nén tệp '{FilePath}': {Message}. Bỏ qua tệp này.", file.FullPath, ex.Message);
+                        var warn = $"Không thể nén tệp '{file.RelativePath}': {ex.Message}. Đã bỏ qua.";
+                        Serilog.Log.Warning("[ZipArchiveHelper] {Warning}", warn);
+                        warnings?.Add(warn);
+                        continue;
                     }
+
+                    using (fileStream)
+                    {
+                        var entryName = ZipEntry.CleanName(file.RelativePath.Replace('\\', '/'));
+                        // Do NOT hardcode Size = file.SizeBytes because active files without VSS may change length
+                        // between scanning and reading, which causes SharpZipLib to throw a fatal ZipException.
+                        var newEntry = new ZipEntry(entryName)
+                        {
+                            DateTime = file.LastWriteTimeUtc.ToLocalTime()
+                        };
+
+                        if (!string.IsNullOrEmpty(password))
+                        {
+                            // AES-256 encryption via SharpZipLib
+                            newEntry.AESKeySize = 256;
+                        }
+
+                        zipStream.PutNextEntry(newEntry);
+                        int bytesRead;
+                        while ((bytesRead = fileStream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            zipStream.Write(buffer, 0, bytesRead);
+                            totalBytesWritten += bytesRead;
+
+                            if (progress != null &&
+                                (totalBytesWritten - lastReportedBytes >= ProgressReportByteThreshold ||
+                                 sw.ElapsedMilliseconds - lastReportMs >= ProgressReportIntervalMs))
+                            {
+                                lastReportedBytes = totalBytesWritten;
+                                lastReportMs = sw.ElapsedMilliseconds;
+                                progress.Report(totalBytesWritten);
+                            }
+                        }
+                        zipStream.CloseEntry();
+                    }
+                }
+
+                if (progress != null && totalBytesWritten != lastReportedBytes)
+                {
+                    progress.Report(totalBytesWritten);
                 }
 
                 zipStream.IsStreamOwner = true;
@@ -95,6 +127,29 @@ namespace FtpSysPro.Core.Compression
             string subFolderFilter = null,
             IEnumerable<string> subFolderFilters = null)
         {
+            ExtractZipArchiveWithStats(
+                zipPath,
+                targetDirectory,
+                password,
+                overwriteExisting,
+                progress,
+                cancellationToken,
+                subFolderFilter,
+                subFolderFilters);
+        }
+
+        public static ZipExtractResult ExtractZipArchiveWithStats(
+            string zipPath,
+            string targetDirectory,
+            string password = null,
+            bool overwriteExisting = true,
+            IProgress<long> progress = null,
+            CancellationToken cancellationToken = default,
+            string subFolderFilter = null,
+            IEnumerable<string> subFolderFilters = null)
+        {
+            var stats = new ZipExtractResult();
+
             if (!File.Exists(zipPath))
                 throw new FileNotFoundException("ZIP archive not found", zipPath);
 
@@ -106,7 +161,8 @@ namespace FtpSysPro.Core.Compression
             {
                 filterList.AddRange(subFolderFilters.Where(x => !string.IsNullOrWhiteSpace(x)));
             }
-            if (!string.IsNullOrWhiteSpace(subFolderFilter))
+            // Only split legacy string filter when explicit list is not provided (preserves legal ';' in folder names)
+            if (filterList.Count == 0 && !string.IsNullOrWhiteSpace(subFolderFilter))
             {
                 var parts = subFolderFilter.Split(new[] { '\r', '\n', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
                 filterList.AddRange(parts.Where(x => !string.IsNullOrWhiteSpace(x)));
@@ -118,6 +174,10 @@ namespace FtpSysPro.Core.Compression
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            var fullTargetDir = Path.GetFullPath(targetDirectory);
+            if (!fullTargetDir.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                fullTargetDir += Path.DirectorySeparatorChar;
+
             using (var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var zipFile = new ZipFile(fs))
             {
@@ -128,6 +188,9 @@ namespace FtpSysPro.Core.Compression
 
                 byte[] buffer = new byte[81920];
                 long totalExtracted = 0;
+                long lastReported = 0;
+                var sw = Stopwatch.StartNew();
+                long lastReportMs = 0;
 
                 foreach (ZipEntry entry in zipFile)
                 {
@@ -136,10 +199,14 @@ namespace FtpSysPro.Core.Compression
                     if (!entry.IsFile)
                         continue;
 
-                    // Sanitize path to prevent Zip Slip vulnerability
                     var entryPath = entry.Name.Replace('/', '\\');
 
-                    // If selective subfolder filters are specified, skip entries outside these subfolders
+                    // Reject absolute or rooted ZIP entries explicitly
+                    if (Path.IsPathRooted(entryPath))
+                    {
+                        throw new InvalidOperationException($"Zip Slip detected in rooted entry '{entry.Name}'");
+                    }
+
                     if (normFilters.Count > 0)
                     {
                         var normEntry = entryPath.TrimStart('\\');
@@ -154,14 +221,10 @@ namespace FtpSysPro.Core.Compression
                             }
                         }
                         if (!matched)
-                        {
                             continue;
-                        }
                     }
 
-                    var fullDestPath = Path.GetFullPath(Path.Combine(targetDirectory, entryPath));
-                    var fullTargetDir = Path.GetFullPath(targetDirectory) + Path.DirectorySeparatorChar;
-
+                    var fullDestPath = Path.GetFullPath(Path.Combine(fullTargetDir, entryPath));
                     if (!fullDestPath.StartsWith(fullTargetDir, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException($"Zip Slip detected in entry '{entry.Name}'");
@@ -183,9 +246,20 @@ namespace FtpSysPro.Core.Compression
                             cancellationToken.ThrowIfCancellationRequested();
                             outFs.Write(buffer, 0, bytesRead);
                             totalExtracted += bytesRead;
-                            progress?.Report(totalExtracted);
+
+                            if (progress != null &&
+                                (totalExtracted - lastReported >= ProgressReportByteThreshold ||
+                                 sw.ElapsedMilliseconds - lastReportMs >= ProgressReportIntervalMs))
+                            {
+                                lastReported = totalExtracted;
+                                lastReportMs = sw.ElapsedMilliseconds;
+                                progress.Report(totalExtracted);
+                            }
                         }
                     }
+
+                    stats.FilesExtracted++;
+                    stats.BytesExtracted = totalExtracted;
 
                     try
                     {
@@ -193,7 +267,14 @@ namespace FtpSysPro.Core.Compression
                     }
                     catch { }
                 }
+
+                if (progress != null && totalExtracted != lastReported)
+                {
+                    progress.Report(totalExtracted);
+                }
             }
+
+            return stats;
         }
     }
 }

@@ -18,9 +18,22 @@ namespace FtpSysPro.Manager.UI
 {
     public class MainForm : Form
     {
+        private static readonly Newtonsoft.Json.JsonSerializerSettings ReplaceCollectionSettings =
+            new Newtonsoft.Json.JsonSerializerSettings { ObjectCreationHandling = Newtonsoft.Json.ObjectCreationHandling.Replace };
+
         private readonly ConfigStore _configStore;
         private readonly PipeClient _pipeClient;
         private AppConfig _currentConfig;
+        private readonly bool _startMinimized;
+        private bool _allowVisible;
+
+        // Cached GDI fonts (disposed in Dispose(bool) to prevent handle leaks)
+        private Font _uiFont;
+        private Font _boldFont;
+        private Font _headerFont;
+        private Font _smallFont;
+        private Font _smallBoldFont;
+        private Font _italicFont;
 
         private ToolStrip toolStrip;
         private ToolStripButton btnAdd;
@@ -72,11 +85,13 @@ namespace FtpSysPro.Manager.UI
         private OperationLogControl operationLogControl;
 
         // Context menus
+        private ContextMenuStrip _jobMenu;
         private ToolStripMenuItem itemRun;
         private ToolStripMenuItem itemStop;
         private ToolStripMenuItem itemEdit;
         private ToolStripMenuItem itemClone;
         private ToolStripMenuItem itemDelete;
+        private ToolStripMenuItem itemHistory;
         private ToolStripMenuItem itemLogs;
         private ToolStripMenuItem itemTrayOpen;
         private ToolStripMenuItem itemTrayExit;
@@ -87,9 +102,18 @@ namespace FtpSysPro.Manager.UI
         private Timer refreshTimer;
         private bool _isClosingForReal;
         private bool _wasRunning;
+        private bool _isServiceConnected;
+        private bool _isPolling;
+        private bool _isStartingService;
+        private bool _suppressSelectionChanged;
+        private string _lastLoadedHistoryJobId;
+        private readonly HashSet<string> _runningJobIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<string> _lastRunningJobIds = new List<string>();
 
-        public MainForm()
+        public MainForm(bool startMinimized = false)
         {
+            _startMinimized = startMinimized;
+            _allowVisible = !startMinimized;
             _configStore = new ConfigStore();
             _pipeClient = new PipeClient();
 
@@ -98,26 +122,54 @@ namespace FtpSysPro.Manager.UI
             UpdateUiLanguage();
         }
 
+        protected override void SetVisibleCore(bool value)
+        {
+            if (!_allowVisible && value)
+            {
+                value = false;
+                if (!IsHandleCreated) CreateHandle();
+            }
+            base.SetVisibleCore(value);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // Allow WM_SHOW_FTPSYSPRO across UIPI so non-elevated shortcut launches can restore elevated Manager from tray
+            try
+            {
+                Program.ChangeWindowMessageFilterEx(Handle, Program.WM_SHOW_FTPSYSPRO, Program.MSGFLT_ALLOW, IntPtr.Zero);
+            }
+            catch { }
+        }
+
         private void InitializeComponents()
         {
+            _uiFont = new Font("Segoe UI", 9F);
+            _boldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
+            _headerFont = new Font("Segoe UI", 11F, FontStyle.Bold);
+            _smallFont = new Font("Segoe UI", 8.5F);
+            _smallBoldFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            _italicFont = new Font("Segoe UI", 8.5F, FontStyle.Italic);
+
             Text = $"{Strings.AppName} v{Strings.AppVersion}" + (Program.IsAdministrator() ? Strings.AdministratorBadge : "");
             Size = new Size(1150, 650);
             MinimumSize = new Size(950, 520);
             StartPosition = FormStartPosition.CenterScreen;
-            Font = new Font("Segoe UI", 9F);
+            Font = _uiFont;
             Icon = SystemIcons.Shield; // Standard professional icon
 
             // ToolStrip
             toolStrip = new ToolStrip { ImageScalingSize = new Size(20, 20), RenderMode = ToolStripRenderMode.System };
 
-            btnAdd = new ToolStripButton("➕ " + Strings.Add) { DisplayStyle = ToolStripItemDisplayStyle.Text, Font = new Font(Font, FontStyle.Bold) };
+            btnAdd = new ToolStripButton("➕ " + Strings.Add) { DisplayStyle = ToolStripItemDisplayStyle.Text, Font = _boldFont };
             btnEdit = new ToolStripButton("✏ " + Strings.Edit) { DisplayStyle = ToolStripItemDisplayStyle.Text };
             btnDelete = new ToolStripButton("🗑 " + Strings.Delete) { DisplayStyle = ToolStripItemDisplayStyle.Text };
             btnClone = new ToolStripButton("📋 " + Strings.Clone) { DisplayStyle = ToolStripItemDisplayStyle.Text };
 
             sep1 = new ToolStripSeparator();
 
-            btnRun = new ToolStripButton("▶ " + Strings.Run) { DisplayStyle = ToolStripItemDisplayStyle.Text, Font = new Font(Font, FontStyle.Bold) };
+            btnRun = new ToolStripButton("▶ " + Strings.Run) { DisplayStyle = ToolStripItemDisplayStyle.Text, Font = _boldFont };
             btnStop = new ToolStripButton("■ " + Strings.Stop) { DisplayStyle = ToolStripItemDisplayStyle.Text, Enabled = false };
 
             sep2 = new ToolStripSeparator();
@@ -167,16 +219,25 @@ namespace FtpSysPro.Manager.UI
                 DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleRight }
             });
 
-            gridJobs.CellDoubleClick += (s, e) => EditSelectedJob();
-            gridJobs.SelectionChanged += (s, e) => UpdateSelectedJobDetail();
+            gridJobs.CellDoubleClick += (s, e) =>
+            {
+                if (e.RowIndex < 0) return;
+                EditSelectedJob();
+            };
+            gridJobs.SelectionChanged += (s, e) =>
+            {
+                if (_suppressSelectionChanged) return;
+                UpdateSelectedJobDetail();
+                SyncRunStopButtonStates();
+            };
 
-            var jobMenu = new ContextMenuStrip();
+            _jobMenu = new ContextMenuStrip();
             itemRun = new ToolStripMenuItem("▶ " + Strings.Run, null, async (s, e) => await RunSelectedJobAsync());
-            itemStop = new ToolStripMenuItem("■ " + Strings.Stop, null, async (s, e) => await StopSelectedJobAsync());
+            itemStop = new ToolStripMenuItem("■ " + Strings.Stop, null, async (s, e) => await StopSelectedJobAsync()) { Enabled = false };
             itemEdit = new ToolStripMenuItem("✏ " + Strings.Edit, null, (s, e) => EditSelectedJob());
             itemClone = new ToolStripMenuItem("📋 " + Strings.Clone, null, (s, e) => CloneSelectedJob());
             itemDelete = new ToolStripMenuItem("🗑 " + Strings.Delete, null, (s, e) => DeleteSelectedJob());
-            var itemHistory = new ToolStripMenuItem("⏰ " + Strings.TabHistory, null, (s, e) =>
+            itemHistory = new ToolStripMenuItem("⏰ " + Strings.TabHistory, null, (s, e) =>
             {
                 if (tabRight != null) tabRight.SelectedTab = tabHistory;
             });
@@ -186,23 +247,22 @@ namespace FtpSysPro.Manager.UI
                 var job = GetSelectedJob();
                 operationLogControl?.SetCurrentJob(job);
             });
-            jobMenu.Items.AddRange(new ToolStripItem[] {
+            _jobMenu.Items.AddRange(new ToolStripItem[] {
                 itemRun, itemStop, new ToolStripSeparator(),
                 itemEdit, itemClone, itemDelete, new ToolStripSeparator(),
                 itemHistory, itemLogs
             });
-            gridJobs.ContextMenuStrip = jobMenu;
+            gridJobs.ContextMenuStrip = _jobMenu;
 
             gridJobs.MouseDown += (s, e) =>
             {
                 if (e.Button == MouseButtons.Right)
                 {
                     var hit = gridJobs.HitTest(e.X, e.Y);
-                    if (hit.RowIndex >= 0)
+                    if (hit.RowIndex >= 0 && hit.RowIndex < gridJobs.Rows.Count)
                     {
                         gridJobs.ClearSelection();
                         gridJobs.Rows[hit.RowIndex].Selected = true;
-                        UpdateSelectedJobDetail();
                     }
                 }
             };
@@ -212,7 +272,7 @@ namespace FtpSysPro.Manager.UI
             {
                 Dock = DockStyle.Fill,
                 Alignment = TabAlignment.Bottom,
-                Font = new Font("Segoe UI", 9F)
+                Font = _uiFont
             };
 
             // -----------------------------------------------------------------
@@ -236,7 +296,7 @@ namespace FtpSysPro.Manager.UI
             lblPropJobName = new Label
             {
                 Text = Strings.NoJobSelected,
-                Font = new Font("Segoe UI", 11F, FontStyle.Bold),
+                Font = _headerFont,
                 ForeColor = Color.FromArgb(12, 35, 75),
                 Dock = DockStyle.Top,
                 AutoSize = true
@@ -245,7 +305,7 @@ namespace FtpSysPro.Manager.UI
             lblPropJobBadge = new Label
             {
                 Text = "",
-                Font = new Font("Segoe UI", 8.5F),
+                Font = _smallFont,
                 ForeColor = Color.FromArgb(30, 120, 50),
                 Dock = DockStyle.Bottom,
                 AutoSize = true
@@ -279,7 +339,7 @@ namespace FtpSysPro.Manager.UI
             };
             gridProperties.DefaultCellStyle.SelectionBackColor = Color.FromArgb(220, 235, 252);
             gridProperties.DefaultCellStyle.SelectionForeColor = Color.Black;
-            gridProperties.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+            gridProperties.ColumnHeadersDefaultCellStyle.Font = _boldFont;
             gridProperties.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(244, 246, 250);
             gridProperties.ColumnHeadersHeight = 28;
             gridProperties.EnableHeadersVisualStyles = false;
@@ -291,7 +351,7 @@ namespace FtpSysPro.Manager.UI
                 Width = 200,
                 ReadOnly = true
             };
-            colPropName.DefaultCellStyle.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+            colPropName.DefaultCellStyle.Font = _boldFont;
             colPropName.DefaultCellStyle.ForeColor = Color.FromArgb(20, 35, 60);
             colPropName.DefaultCellStyle.BackColor = Color.FromArgb(246, 248, 252);
 
@@ -303,7 +363,7 @@ namespace FtpSysPro.Manager.UI
                 ReadOnly = true
             };
             colPropValue.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
-            colPropValue.DefaultCellStyle.Font = new Font("Segoe UI", 9F);
+            colPropValue.DefaultCellStyle.Font = _uiFont;
             colPropValue.DefaultCellStyle.ForeColor = Color.FromArgb(20, 30, 45);
 
             gridProperties.Columns.Add(colPropName);
@@ -339,10 +399,10 @@ namespace FtpSysPro.Manager.UI
                 BackColor = Color.White,
                 FlatStyle = FlatStyle.System
             };
-            btnHistRefresh.Click += (s, e) =>
+            btnHistRefresh.Click += async (s, e) =>
             {
                 var job = GetSelectedJob();
-                UpdateSelectedJobHistory(job?.Id);
+                await LoadSelectedJobHistoryAsync(job?.Id, forceReload: true);
             };
 
             btnHistClear = new Button
@@ -370,7 +430,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.HistNoRuns,
                 Location = new Point(345, 10),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Italic),
+                Font = _italicFont,
                 ForeColor = Color.FromArgb(80, 90, 110)
             };
 
@@ -394,7 +454,7 @@ namespace FtpSysPro.Manager.UI
             };
             gridHistory.DefaultCellStyle.SelectionBackColor = Color.FromArgb(220, 235, 252);
             gridHistory.DefaultCellStyle.SelectionForeColor = Color.Black;
-            gridHistory.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            gridHistory.ColumnHeadersDefaultCellStyle.Font = _smallBoldFont;
             gridHistory.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(244, 246, 250);
             gridHistory.ColumnHeadersHeight = 28;
             gridHistory.EnableHeadersVisualStyles = false;
@@ -408,10 +468,14 @@ namespace FtpSysPro.Manager.UI
             gridHistory.Columns.Add(new DataGridViewTextBoxColumn { Name = "colHistErrors", HeaderText = Strings.ColHistErrors, DataPropertyName = "ErrorsDisplay", Width = 110 });
             gridHistory.Columns.Add(new DataGridViewTextBoxColumn { Name = "colHistMessage", HeaderText = Strings.ColHistMessage, DataPropertyName = "MessageDisplay", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
 
-            gridHistory.CellDoubleClick += (s, e) => ShowSelectedHistoryDetail();
+            gridHistory.CellDoubleClick += (s, e) =>
+            {
+                if (e.RowIndex < 0) return;
+                ShowSelectedHistoryDetail(e.RowIndex);
+            };
             gridHistory.CellClick += (s, e) =>
             {
-                if (e.RowIndex < 0 || e.RowIndex >= gridHistory.Rows.Count) return;
+                if (e.RowIndex < 0 || e.RowIndex >= gridHistory.Rows.Count || e.ColumnIndex < 0) return;
                 var col = gridHistory.Columns[e.ColumnIndex];
                 if (col.Name == "colHistErrors" || col.Name == "colHistStatus")
                 {
@@ -453,11 +517,16 @@ namespace FtpSysPro.Manager.UI
             // Add all tabs to TabControl
             tabRight.TabPages.AddRange(new TabPage[] { tabProperties, tabHistory, tabLog, tabRestoreLog });
 
-            tabRight.SelectedIndexChanged += (s, e) =>
+            tabRight.SelectedIndexChanged += async (s, e) =>
             {
                 if (tabRight.SelectedTab == tabRestoreLog)
                 {
                     operationRestoreLogControl?.SetCustomLogFile(_configStore.RestoreLogFilePath, Strings.TabRestoreLog);
+                }
+                else if (tabRight.SelectedTab == tabHistory)
+                {
+                    var job = GetSelectedJob();
+                    await LoadSelectedJobHistoryAsync(job?.Id, forceReload: false);
                 }
             };
 
@@ -489,7 +558,7 @@ namespace FtpSysPro.Manager.UI
             {
                 Visible = false,
                 Text = "",
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Font = _boldFont,
                 ForeColor = Color.FromArgb(0, 102, 204),
                 Margin = new Padding(4, 3, 0, 2)
             };
@@ -541,7 +610,6 @@ namespace FtpSysPro.Manager.UI
                 await RefreshAllAsync();
             };
             Shown += (s, e) => AdjustSplitterDistance();
-            Resize += (s, e) => AdjustSplitterDistance();
         }
 
         private void ApplyLanguage()
@@ -582,15 +650,6 @@ namespace FtpSysPro.Manager.UI
             if (gridJobs != null)
             {
                 if (gridJobs.Columns["colJobName"] != null) gridJobs.Columns["colJobName"].HeaderText = Strings.ColJobName;
-                if (gridJobs.Columns["colEnabled"] != null) gridJobs.Columns["colEnabled"].HeaderText = Strings.ColEnabled;
-                if (gridJobs.Columns["colBackupType"] != null) gridJobs.Columns["colBackupType"].HeaderText = Strings.ColBackupType;
-                if (gridJobs.Columns["colSource"] != null) gridJobs.Columns["colSource"].HeaderText = Strings.ColSource;
-                if (gridJobs.Columns["colDestination"] != null) gridJobs.Columns["colDestination"].HeaderText = Strings.ColDestination;
-                if (gridJobs.Columns["colSourceSize"] != null) gridJobs.Columns["colSourceSize"].HeaderText = Strings.ColSourceSize;
-                if (gridJobs.Columns["colTransferMode"] != null) gridJobs.Columns["colTransferMode"].HeaderText = Strings.ColTransferMode;
-                if (gridJobs.Columns["colLastRun"] != null) gridJobs.Columns["colLastRun"].HeaderText = Strings.ColLastRun;
-                if (gridJobs.Columns["colStatus"] != null) gridJobs.Columns["colStatus"].HeaderText = Strings.ColStatus;
-                if (gridJobs.Columns["colNextRun"] != null) gridJobs.Columns["colNextRun"].HeaderText = Strings.ColNextRun;
                 if (gridJobs.Columns["colSize"] != null) gridJobs.Columns["colSize"].HeaderText = Strings.ColSize;
             }
 
@@ -600,6 +659,7 @@ namespace FtpSysPro.Manager.UI
             if (itemEdit != null) itemEdit.Text = "✏ " + Strings.Edit;
             if (itemClone != null) itemClone.Text = "📋 " + Strings.Clone;
             if (itemDelete != null) itemDelete.Text = "🗑 " + Strings.Delete;
+            if (itemHistory != null) itemHistory.Text = "⏰ " + Strings.TabHistory;
             if (itemLogs != null) itemLogs.Text = "📝 " + Strings.ViewJobLog;
 
             // Cobian-style Tabs
@@ -628,8 +688,9 @@ namespace FtpSysPro.Manager.UI
                 if (gridHistory.Columns["colHistMessage"] != null) gridHistory.Columns["colHistMessage"].HeaderText = Strings.ColHistMessage;
             }
 
-            // Embedded Operation Log
+            // Embedded Operation Logs
             operationLogControl?.UpdateUiLanguage();
+            operationRestoreLogControl?.UpdateUiLanguage();
 
             // Tray
             if (itemTrayOpen != null) itemTrayOpen.Text = Strings.TrayOpen;
@@ -639,7 +700,7 @@ namespace FtpSysPro.Manager.UI
             // Status strip
             if (lblServiceStatus != null && lblServiceAction != null)
             {
-                if (lblServiceStatus.ForeColor == Color.DarkGreen)
+                if (_isServiceConnected)
                 {
                     lblServiceStatus.Text = Strings.ServiceStatusConnected;
                     lblServiceAction.Text = "";
@@ -669,7 +730,7 @@ namespace FtpSysPro.Manager.UI
             return viewItem?.Job;
         }
 
-        private void AddNewJob()
+        private async void AddNewJob()
         {
             EnsureConfig();
             var newJob = new BackupJob { Name = Strings.DefaultNewJobName(_currentConfig.Jobs.Count + 1) };
@@ -678,13 +739,13 @@ namespace FtpSysPro.Manager.UI
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
                     _currentConfig.Jobs.Add(dlg.ResultJob);
-                    SaveConfigToService();
-                    RefreshJobGrid();
+                    await SaveConfigToServiceAsync();
+                    RefreshJobGrid(dlg.ResultJob.Id);
                 }
             }
         }
 
-        private void EditSelectedJob()
+        private async void EditSelectedJob()
         {
             EnsureConfig();
             var job = GetSelectedJob();
@@ -698,14 +759,14 @@ namespace FtpSysPro.Manager.UI
                     if (idx >= 0)
                     {
                         _currentConfig.Jobs[idx] = dlg.ResultJob;
-                        SaveConfigToService();
-                        RefreshJobGrid();
+                        await SaveConfigToServiceAsync();
+                        RefreshJobGrid(dlg.ResultJob.Id);
                     }
                 }
             }
         }
 
-        private void CloneSelectedJob()
+        private async void CloneSelectedJob()
         {
             EnsureConfig();
             var job = GetSelectedJob();
@@ -713,21 +774,35 @@ namespace FtpSysPro.Manager.UI
 
             var copy = job.Clone();
             _currentConfig.Jobs.Add(copy);
-            SaveConfigToService();
-            RefreshJobGrid();
+            await SaveConfigToServiceAsync();
+            RefreshJobGrid(copy.Id);
         }
 
-        private void DeleteSelectedJob()
+        private async void DeleteSelectedJob()
         {
             EnsureConfig();
             var job = GetSelectedJob();
             if (job == null) return;
 
+            if (_runningJobIds.Contains(job.Id))
+            {
+                MessageBox.Show(this,
+                    Strings.IsVi
+                        ? $"Job '{job.Name}' đang chạy sao lưu. Vui lòng dừng Job trước khi xóa."
+                        : $"Job '{job.Name}' is currently running. Please stop the job before deleting it.",
+                    Strings.ConfirmDeleteTitle,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
             if (MessageBox.Show(this, $"{Strings.ConfirmDeleteJob}\n\nJob: {job.Name}", Strings.ConfirmDeleteTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 _currentConfig.Jobs.RemoveAll(j => j.Id == job.Id);
-                _configStore.DeleteJobData(job.Id);
-                SaveConfigToService();
+                if (await SaveConfigToServiceAsync())
+                {
+                    _configStore.DeleteJobData(job.Id);
+                }
                 RefreshJobGrid();
             }
         }
@@ -738,6 +813,7 @@ namespace FtpSysPro.Manager.UI
             if (job == null) return;
 
             btnRun.Enabled = false;
+            if (itemRun != null) itemRun.Enabled = false;
 
             try
             {
@@ -748,40 +824,68 @@ namespace FtpSysPro.Manager.UI
                     PayloadJson = Newtonsoft.Json.JsonConvert.SerializeObject(req)
                 });
 
+                if (IsDisposed || Disposing) return;
+
                 if (resp != null && resp.Success)
                 {
-                    btnStop.Enabled = true;
+                    _runningJobIds.Add(job.Id);
+                    SyncRunStopButtonStates();
                     await RefreshAllAsync();
                 }
                 else
                 {
-                    MessageBox.Show(this, Strings.UnableToStartJob + resp?.ErrorMessage, Strings.ExecutionErrorTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show(this, Strings.UnableToStartJob + (resp?.ErrorMessage ?? "Unknown error"), Strings.ExecutionErrorTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    MessageBox.Show(this, Strings.UnableToStartJob + ex.Message, Strings.ExecutionErrorTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
             finally
             {
-                btnRun.Enabled = true;
+                if (!IsDisposed && !Disposing)
+                {
+                    SyncRunStopButtonStates();
+                }
             }
         }
 
         private async Task StopSelectedJobAsync()
         {
             var job = GetSelectedJob();
-            if (job == null) return;
+            if (job == null || !_runningJobIds.Contains(job.Id)) return;
 
             if (MessageBox.Show(this, Strings.ConfirmStopJob, Strings.StopJobTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
             {
-                await _pipeClient.SendAsync(new IpcMessage
+                try
                 {
-                    Action = IpcActions.StopJob,
-                    PayloadJson = job.Id
-                });
-                await RefreshAllAsync();
+                    await _pipeClient.SendAsync(new IpcMessage
+                    {
+                        Action = IpcActions.StopJob,
+                        PayloadJson = job.Id
+                    });
+                    if (!IsDisposed && !Disposing)
+                    {
+                        await RefreshAllAsync();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed && !Disposing)
+                    {
+                        MessageBox.Show(this, (Strings.IsVi ? "Không thể dừng Job: " : "Could not stop job: ") + ex.Message,
+                            Strings.StopJobTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
             }
         }
 
         private void OpenRestoreWizard()
         {
+            EnsureConfig();
             var selectedJob = GetSelectedJob();
             using (var dlg = new RestoreWizardDialog(_currentConfig.Jobs, _pipeClient, selectedJob?.Id, _configStore))
             {
@@ -790,8 +894,9 @@ namespace FtpSysPro.Manager.UI
             operationRestoreLogControl?.SetCustomLogFile(_configStore.RestoreLogFilePath, Strings.TabRestoreLog);
         }
 
-        private void OpenSettings()
+        private async void OpenSettings()
         {
+            EnsureConfig();
             using (var dlg = new SettingsDialog(_currentConfig.Settings, _pipeClient))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK)
@@ -799,143 +904,252 @@ namespace FtpSysPro.Manager.UI
                     _currentConfig.Settings = dlg.ResultSettings;
                     Strings.SetLanguage(_currentConfig.Settings.Language);
                     UpdateUiLanguage();
-                    SaveConfigToService();
+                    if (await SaveConfigToServiceAsync())
+                    {
+                        Utils.StartupHelper.SetRunAtStartup(
+                            _currentConfig.Settings.StartWithWindows,
+                            _currentConfig.Settings.StartMinimizedToTray);
+                    }
                 }
             }
         }
 
-        private async void SaveConfigToService()
+        private async Task<bool> SaveConfigToServiceAsync()
         {
-            _configStore.SaveConfig(_currentConfig);
+            EnsureConfig();
+
+            // Prefer persisting through the Service over IPC to avoid dual-process file races
+            if (_isServiceConnected)
+            {
+                try
+                {
+                    var resp = await _pipeClient.SendAsync(new IpcMessage
+                    {
+                        Action = IpcActions.SaveConfig,
+                        PayloadJson = Newtonsoft.Json.JsonConvert.SerializeObject(_currentConfig)
+                    });
+
+                    if (resp != null && resp.Success)
+                        return true;
+                }
+                catch
+                {
+                    // Fall through to local ConfigStore save if service just went offline
+                }
+            }
+
             try
             {
-                await _pipeClient.SendAsync(new IpcMessage
-                {
-                    Action = IpcActions.SaveConfig,
-                    PayloadJson = Newtonsoft.Json.JsonConvert.SerializeObject(_currentConfig)
-                });
+                _configStore.SaveConfig(_currentConfig);
+                return true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    MessageBox.Show(this,
+                        (Strings.IsVi ? "Không thể lưu cấu hình: " : "Failed to save configuration: ") + ex.Message,
+                        Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                return false;
+            }
         }
 
         private async Task RefreshAllAsync()
         {
-            // Check service availability
-            var isServiceUp = await _pipeClient.IsServiceAvailableAsync();
-            if (isServiceUp)
+            try
             {
-                lblServiceStatus.Text = Strings.ServiceStatusConnected;
-                lblServiceStatus.ForeColor = Color.DarkGreen;
-                lblServiceAction.Text = "";
+                var resp = await _pipeClient.SendAsync(new IpcMessage { Action = IpcActions.GetConfig }, 3000);
+                if (IsDisposed || Disposing) return;
 
-                // Get config from service
-                try
+                if (resp != null && resp.Success && !string.IsNullOrEmpty(resp.PayloadJson))
                 {
-                    var resp = await _pipeClient.SendAsync(new IpcMessage { Action = IpcActions.GetConfig });
-                    if (resp != null && resp.Success)
+                    _isServiceConnected = true;
+                    lblServiceStatus.Text = Strings.ServiceStatusConnected;
+                    lblServiceStatus.ForeColor = Color.DarkGreen;
+                    lblServiceAction.Text = "";
+
+                    var serviceConfig = Newtonsoft.Json.JsonConvert.DeserializeObject<AppConfig>(resp.PayloadJson, ReplaceCollectionSettings);
+                    if (serviceConfig != null)
                     {
-                        var serviceConfig = Newtonsoft.Json.JsonConvert.DeserializeObject<AppConfig>(resp.PayloadJson);
-                        if (serviceConfig?.Settings?.Language != null &&
+                        if (serviceConfig.Settings?.Language != null &&
                             !string.Equals(serviceConfig.Settings.Language, _currentConfig?.Settings?.Language, StringComparison.OrdinalIgnoreCase))
                         {
                             _currentConfig = serviceConfig;
                             Strings.SetLanguage(_currentConfig.Settings.Language);
                             UpdateUiLanguage();
+                            return;
                         }
-                        else
-                        {
-                            _currentConfig = serviceConfig;
-                        }
-                    }
-                }
-                catch { }
-            }
-            else
-            {
-                lblServiceStatus.Text = Strings.ServiceStatusDisconnected;
-                lblServiceStatus.ForeColor = Color.Red;
-                lblServiceAction.Text = Strings.ServiceStartPrompt;
-
-                // Load config locally
-                _currentConfig = _configStore.LoadConfig();
-            }
-
-            if (_currentConfig == null)
-                _currentConfig = new AppConfig();
-
-            RefreshJobGrid();
-        }
-
-        private async Task PeriodicCheckAsync()
-        {
-            try
-            {
-                var isServiceUp = await _pipeClient.IsServiceAvailableAsync(500);
-                if (isServiceUp)
-                {
-                    lblServiceStatus.Text = Strings.ServiceStatusConnected;
-                    lblServiceStatus.ForeColor = Color.DarkGreen;
-                    lblServiceAction.Text = "";
-
-                    // Check running jobs
-                    var resp = await _pipeClient.SendAsync(new IpcMessage { Action = IpcActions.GetRunningJobs }, 1000);
-                    if (resp != null && resp.Success)
-                    {
-                        var running = Newtonsoft.Json.JsonConvert.DeserializeObject<List<JobProgressInfo>>(resp.PayloadJson);
-                        if (running != null && running.Count > 0)
-                        {
-                            var first = running[0];
-                            int percent = (int)Math.Max(0, Math.Min(100, Math.Round(first.PercentComplete)));
-
-                            progressBar.Visible = true;
-                            progressBar.Style = ProgressBarStyle.Continuous;
-                            progressBar.Value = percent;
-
-                            string phaseName = FormatPhase(first.CurrentPhase);
-                            string phase = string.IsNullOrEmpty(phaseName) ? "" : $" ({phaseName})";
-                            lblProgressPercent.Visible = true;
-                            lblProgressPercent.Text = $"{percent}%{phase}";
-                            lblProgressPercent.ToolTipText = $"{first.JobName}: {percent}%{phase} - {JobViewModel.FormatBytes(first.ProcessedBytes)} / {JobViewModel.FormatBytes(first.TotalBytes)}";
-
-                            btnStop.Enabled = true;
-                            btnRun.Enabled = false;
-                            _wasRunning = true;
-
-                            if (refreshTimer.Interval != 1000)
-                                refreshTimer.Interval = 1000;
-                        }
-                        else
-                        {
-                            progressBar.Visible = false;
-                            lblProgressPercent.Visible = false;
-                            lblProgressPercent.Text = "";
-                            btnStop.Enabled = false;
-                            btnRun.Enabled = true;
-
-                            if (refreshTimer.Interval != 3000)
-                                refreshTimer.Interval = 3000;
-
-                            if (_wasRunning)
-                            {
-                                _wasRunning = false;
-                                await RefreshAllAsync();
-                                try
-                                {
-                                    trayIcon.ShowBalloonTip(3000, Strings.AppName, Strings.TrayBalloonSuccess, ToolTipIcon.Info);
-                                }
-                                catch { }
-                            }
-                        }
+                        _currentConfig = serviceConfig;
                     }
                 }
                 else
                 {
-                    lblServiceStatus.Text = Strings.ServiceStatusDisconnected;
-                    lblServiceStatus.ForeColor = Color.Red;
-                    lblServiceAction.Text = Strings.ServiceStartPrompt;
-                    progressBar.Visible = false;
-                    lblProgressPercent.Visible = false;
-                    lblProgressPercent.Text = "";
+                    SetDisconnectedState();
+                    _currentConfig = _configStore.LoadConfig();
+                }
+            }
+            catch
+            {
+                if (IsDisposed || Disposing) return;
+                SetDisconnectedState();
+                try { _currentConfig = _configStore.LoadConfig(); } catch { }
+            }
+
+            EnsureConfig();
+            RefreshJobGrid();
+        }
+
+        private void SetDisconnectedState()
+        {
+            _isServiceConnected = false;
+            _wasRunning = false;
+            _runningJobIds.Clear();
+            lblServiceStatus.Text = Strings.ServiceStatusDisconnected;
+            lblServiceStatus.ForeColor = Color.Red;
+            lblServiceAction.Text = Strings.ServiceStartPrompt;
+            progressBar.Visible = false;
+            lblProgressPercent.Visible = false;
+            lblProgressPercent.Text = "";
+            SyncRunStopButtonStates();
+        }
+
+        private void SyncRunStopButtonStates()
+        {
+            var selectedJob = GetSelectedJob();
+            bool hasSelection = selectedJob != null;
+            bool selectedIsRunning = hasSelection && _runningJobIds.Contains(selectedJob.Id);
+
+            if (btnRun != null) btnRun.Enabled = _isServiceConnected && hasSelection && !selectedIsRunning;
+            if (btnStop != null) btnStop.Enabled = _isServiceConnected && selectedIsRunning;
+            if (itemRun != null) itemRun.Enabled = _isServiceConnected && hasSelection && !selectedIsRunning;
+            if (itemStop != null) itemStop.Enabled = _isServiceConnected && selectedIsRunning;
+        }
+
+        private async Task PeriodicCheckAsync()
+        {
+            if (_isPolling || IsDisposed || Disposing) return;
+            _isPolling = true;
+
+            try
+            {
+                // Single IPC call (GetRunningJobs) checks both service liveness and active progress
+                var resp = await _pipeClient.SendAsync(new IpcMessage { Action = IpcActions.GetRunningJobs }, 1500);
+                if (IsDisposed || Disposing) return;
+
+                if (resp != null && resp.Success)
+                {
+                    _isServiceConnected = true;
+                    lblServiceStatus.Text = Strings.ServiceStatusConnected;
+                    lblServiceStatus.ForeColor = Color.DarkGreen;
+                    lblServiceAction.Text = "";
+
+                    var running = !string.IsNullOrEmpty(resp.PayloadJson)
+                        ? Newtonsoft.Json.JsonConvert.DeserializeObject<List<JobProgressInfo>>(resp.PayloadJson)
+                        : null;
+
+                    _runningJobIds.Clear();
+                    if (running != null && running.Count > 0)
+                    {
+                        foreach (var r in running)
+                        {
+                            if (!string.IsNullOrEmpty(r.JobId))
+                                _runningJobIds.Add(r.JobId);
+                        }
+                        _lastRunningJobIds.Clear();
+                        _lastRunningJobIds.AddRange(_runningJobIds);
+
+                        var selectedJob = GetSelectedJob();
+                        var active = (selectedJob != null ? running.FirstOrDefault(r => r.JobId == selectedJob.Id) : null) ?? running[0];
+                        int percent = (int)Math.Max(0, Math.Min(100, Math.Round(active.PercentComplete)));
+
+                        progressBar.Visible = true;
+                        progressBar.Style = ProgressBarStyle.Continuous;
+                        progressBar.Value = percent;
+
+                        string phaseName = FormatPhase(active.CurrentPhase);
+                        string phase = string.IsNullOrEmpty(phaseName) ? "" : $" ({phaseName})";
+                        lblProgressPercent.Visible = true;
+                        lblProgressPercent.Text = $"{percent}%{phase}";
+                        lblProgressPercent.ToolTipText = $"{active.JobName}: {percent}%{phase} - {JobViewModel.FormatBytes(active.ProcessedBytes)} / {JobViewModel.FormatBytes(active.TotalBytes)}";
+
+                        _wasRunning = true;
+                        SyncRunStopButtonStates();
+
+                        if (refreshTimer.Interval != 1000)
+                            refreshTimer.Interval = 1000;
+                    }
+                    else
+                    {
+                        progressBar.Visible = false;
+                        lblProgressPercent.Visible = false;
+                        lblProgressPercent.Text = "";
+
+                        int idleInterval = Visible ? 3000 : 8000;
+                        if (refreshTimer.Interval != idleInterval)
+                            refreshTimer.Interval = idleInterval;
+
+                        if (_wasRunning)
+                        {
+                            _wasRunning = false;
+                            await RefreshAllAsync();
+                            if (IsDisposed || Disposing) return;
+                            ShowCompletionBalloon();
+                        }
+
+                        SyncRunStopButtonStates();
+                    }
+                }
+                else
+                {
+                    SetDisconnectedState();
+                }
+            }
+            catch
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    SetDisconnectedState();
+                }
+            }
+            finally
+            {
+                _isPolling = false;
+            }
+        }
+
+        private void ShowCompletionBalloon()
+        {
+            try
+            {
+                var finishedJobs = _currentConfig?.Jobs?
+                    .Where(j => _lastRunningJobIds.Contains(j.Id))
+                    .ToList();
+                _lastRunningJobIds.Clear();
+
+                var status = finishedJobs != null && finishedJobs.Count > 0
+                    ? finishedJobs.OrderByDescending(j => j.LastRunUtc ?? DateTime.MinValue).First().LastStatus
+                    : JobExecutionStatus.Success;
+
+                var settings = _currentConfig?.Settings;
+                if (status == JobExecutionStatus.Failed)
+                {
+                    if (settings?.ShowNotificationsOnError != false)
+                        trayIcon.ShowBalloonTip(4000, Strings.AppName, Strings.TrayBalloonFailed, ToolTipIcon.Error);
+                }
+                else if (status == JobExecutionStatus.Warning)
+                {
+                    if (settings?.ShowNotificationsOnError != false)
+                        trayIcon.ShowBalloonTip(4000, Strings.AppName, Strings.TrayBalloonWarning, ToolTipIcon.Warning);
+                }
+                else if (status == JobExecutionStatus.Cancelled)
+                {
+                    trayIcon.ShowBalloonTip(3000, Strings.AppName, Strings.TrayBalloonCancelled, ToolTipIcon.Info);
+                }
+                else
+                {
+                    if (settings?.ShowNotificationsOnSuccess != false)
+                        trayIcon.ShowBalloonTip(3000, Strings.AppName, Strings.TrayBalloonSuccess, ToolTipIcon.Info);
                 }
             }
             catch { }
@@ -951,62 +1165,106 @@ namespace FtpSysPro.Manager.UI
 
         private async Task StartOrRestartServiceAsync()
         {
+            if (_isStartingService) return;
+            _isStartingService = true;
             lblServiceAction.Text = Strings.StartingService;
-            await Task.Run(() =>
+            string errorMessage = null;
+
+            try
             {
-                try
+                await Task.Run(() =>
                 {
-                    using (var sc = new ServiceController("FtpSysProService"))
-                    {
-                        if (sc.Status != ServiceControllerStatus.Running)
-                        {
-                            sc.Start();
-                            sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
-                        }
-                    }
-                }
-                catch (Exception)
-                {
-                    // Fallback: If current process is not elevated, request UAC elevation specifically for starting the service
                     try
                     {
-                        var psi = new System.Diagnostics.ProcessStartInfo("sc.exe", "start FtpSysProService")
-                        {
-                            Verb = "runas",
-                            UseShellExecute = true,
-                            WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
-                        };
-                        var proc = System.Diagnostics.Process.Start(psi);
-                        proc?.WaitForExit(15000);
-
                         using (var sc = new ServiceController("FtpSysProService"))
                         {
-                            sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(10));
+                            if (sc.Status != ServiceControllerStatus.Running)
+                            {
+                                sc.Start();
+                                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
+                            }
                         }
                     }
-                    catch (Exception ex)
+                    catch (Exception)
                     {
-                        MessageBox.Show(this, Strings.UnableToStartService + ex.Message, Strings.ServiceErrorTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        try
+                        {
+                            var psi = new ProcessStartInfo("sc.exe", "start FtpSysProService")
+                            {
+                                Verb = "runas",
+                                UseShellExecute = true,
+                                WindowStyle = ProcessWindowStyle.Hidden
+                            };
+                            using (var proc = Process.Start(psi))
+                            {
+                                proc?.WaitForExit(15000);
+                            }
+
+                            using (var sc = new ServiceController("FtpSysProService"))
+                            {
+                                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(10));
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            errorMessage = ex.Message;
+                        }
                     }
+                });
+
+                if (IsDisposed || Disposing) return;
+
+                if (!string.IsNullOrEmpty(errorMessage))
+                {
+                    MessageBox.Show(this, Strings.UnableToStartService + errorMessage, Strings.ServiceErrorTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
-            });
-            await RefreshAllAsync();
+
+                await RefreshAllAsync();
+            }
+            finally
+            {
+                _isStartingService = false;
+            }
         }
 
-        private void RefreshJobGrid()
+        private void RefreshJobGrid(string selectJobId = null)
         {
-            if (_currentConfig?.Jobs == null || _currentConfig.Jobs.Count == 0)
+            string previousId = selectJobId ?? GetSelectedJob()?.Id;
+
+            _suppressSelectionChanged = true;
+            try
             {
-                gridJobs.DataSource = new List<JobViewModel>();
-                _configStore.CleanOrphanedJobData(Enumerable.Empty<string>());
-                UpdateSelectedJobDetail();
-                return;
+                if (_currentConfig?.Jobs == null || _currentConfig.Jobs.Count == 0)
+                {
+                    gridJobs.DataSource = new List<JobViewModel>();
+                }
+                else
+                {
+                    var list = _currentConfig.Jobs.Select(j => new JobViewModel(j)).ToList();
+                    gridJobs.DataSource = list;
+
+                    if (!string.IsNullOrEmpty(previousId))
+                    {
+                        foreach (DataGridViewRow row in gridJobs.Rows)
+                        {
+                            if (row.DataBoundItem is JobViewModel vm && vm.Job?.Id == previousId)
+                            {
+                                gridJobs.ClearSelection();
+                                row.Selected = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _suppressSelectionChanged = false;
             }
 
-            _configStore.CleanOrphanedJobData(_currentConfig.Jobs.Select(j => j.Id));
-            var list = _currentConfig.Jobs.Select(j => new JobViewModel(j)).ToList();
-            gridJobs.DataSource = list;
+            _lastLoadedHistoryJobId = null;
             UpdateSelectedJobDetail();
+            SyncRunStopButtonStates();
         }
 
         private void UpdateSelectedJobDetail()
@@ -1015,8 +1273,13 @@ namespace FtpSysPro.Manager.UI
             var vm = (gridJobs.SelectedRows.Count > 0) ? gridJobs.SelectedRows[0].DataBoundItem as JobViewModel : null;
 
             UpdateSelectedJobProperties(job, vm);
-            UpdateSelectedJobHistory(job?.Id);
             operationLogControl?.SetCurrentJob(job);
+
+            // Lazy-load history asynchronously only when the History tab is visible to keep UI instant
+            if (tabRight != null && tabRight.SelectedTab == tabHistory)
+            {
+                _ = LoadSelectedJobHistoryAsync(job?.Id, forceReload: false);
+            }
         }
 
         private void AddPropertyRow(string name, string value, bool boldValue = false, Color? valueColor = null)
@@ -1025,7 +1288,7 @@ namespace FtpSysPro.Manager.UI
             var row = gridProperties.Rows[rowIdx];
             if (boldValue)
             {
-                row.Cells[1].Style.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+                row.Cells[1].Style.Font = _boldFont;
             }
             if (valueColor.HasValue)
             {
@@ -1123,12 +1386,13 @@ namespace FtpSysPro.Manager.UI
             gridProperties.ResumeLayout();
         }
 
-        private void UpdateSelectedJobHistory(string jobId)
+        private async Task LoadSelectedJobHistoryAsync(string jobId, bool forceReload)
         {
             try
             {
                 if (string.IsNullOrEmpty(jobId))
                 {
+                    _lastLoadedHistoryJobId = null;
                     gridHistory.DataSource = new List<HistoryViewModel>();
                     lblHistSummary.Text = Strings.HistNoRuns;
                     if (btnHistClear != null) btnHistClear.Enabled = false;
@@ -1136,10 +1400,19 @@ namespace FtpSysPro.Manager.UI
                     return;
                 }
 
+                if (!forceReload && string.Equals(_lastLoadedHistoryJobId, jobId, StringComparison.OrdinalIgnoreCase))
+                    return;
+
                 if (btnHistClear != null) btnHistClear.Enabled = true;
                 if (btnHistDetails != null) btnHistDetails.Enabled = true;
 
-                var records = _configStore.LoadHistoryRecords(jobId, 200);
+                var records = await Task.Run(() => _configStore.LoadHistoryRecords(jobId, 200));
+                if (IsDisposed || Disposing) return;
+
+                // Discard result if user already selected a different job
+                if (GetSelectedJob()?.Id != jobId) return;
+
+                _lastLoadedHistoryJobId = jobId;
                 var viewModels = records.Select(r => new HistoryViewModel(r)).ToList();
                 gridHistory.DataSource = viewModels;
                 lblHistSummary.Text = viewModels.Count > 0 ? Strings.HistTotalRuns(viewModels.Count) : Strings.HistNoRuns;
@@ -1152,7 +1425,7 @@ namespace FtpSysPro.Manager.UI
 
         private void GridHistory_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
         {
-            if (e.RowIndex < 0 || e.RowIndex >= gridHistory.Rows.Count) return;
+            if (e.RowIndex < 0 || e.RowIndex >= gridHistory.Rows.Count || e.ColumnIndex < 0) return;
             var col = gridHistory.Columns[e.ColumnIndex];
             if (col.Name == "colHistStatus" && e.Value != null)
             {
@@ -1160,17 +1433,17 @@ namespace FtpSysPro.Manager.UI
                 if (val == Strings.StatusSuccess)
                 {
                     e.CellStyle.ForeColor = Color.FromArgb(20, 140, 40);
-                    e.CellStyle.Font = new Font(gridHistory.Font, FontStyle.Bold);
+                    e.CellStyle.Font = _boldFont;
                 }
                 else if (val == Strings.StatusWarning)
                 {
                     e.CellStyle.ForeColor = Color.FromArgb(200, 130, 0);
-                    e.CellStyle.Font = new Font(gridHistory.Font, FontStyle.Bold);
+                    e.CellStyle.Font = _boldFont;
                 }
                 else if (val == Strings.StatusFailed)
                 {
                     e.CellStyle.ForeColor = Color.FromArgb(220, 30, 30);
-                    e.CellStyle.Font = new Font(gridHistory.Font, FontStyle.Bold);
+                    e.CellStyle.Font = _boldFont;
                 }
             }
             else if (col.Name == "colHistErrors" && e.Value != null)
@@ -1179,12 +1452,12 @@ namespace FtpSysPro.Manager.UI
                 if (val.Contains("❌"))
                 {
                     e.CellStyle.ForeColor = Color.FromArgb(220, 30, 30);
-                    e.CellStyle.Font = new Font(gridHistory.Font, FontStyle.Bold);
+                    e.CellStyle.Font = _boldFont;
                 }
                 else if (val.Contains("⚠️"))
                 {
                     e.CellStyle.ForeColor = Color.FromArgb(200, 130, 0);
-                    e.CellStyle.Font = new Font(gridHistory.Font, FontStyle.Bold);
+                    e.CellStyle.Font = _boldFont;
                 }
             }
         }
@@ -1211,13 +1484,16 @@ namespace FtpSysPro.Manager.UI
                         tabRight.SelectedTab = tabLog;
                     }
                     var job = _currentConfig?.Jobs?.FirstOrDefault(j => j.Id == jobId) ?? GetSelectedJob();
-                    operationLogControl?.SetCurrentJob(job);
+                    if (job != null)
+                    {
+                        operationLogControl?.NavigateToDateAndJob(logTime, job);
+                    }
                 };
                 dlg.ShowDialog(this);
             }
         }
 
-        private void ClearSelectedJobHistory()
+        private async void ClearSelectedJobHistory()
         {
             var job = GetSelectedJob();
             if (job == null) return;
@@ -1227,7 +1503,7 @@ namespace FtpSysPro.Manager.UI
             {
                 _configStore.ClearHistory(job.Id);
                 _configStore.ClearJobLog(job.Id);
-                UpdateSelectedJobHistory(job.Id);
+                await LoadSelectedJobHistoryAsync(job.Id, forceReload: true);
                 operationLogControl?.SetCurrentJob(job);
             }
         }
@@ -1263,6 +1539,7 @@ namespace FtpSysPro.Manager.UI
                 return;
             }
 
+            _allowVisible = true;
             Show();
             if (WindowState == FormWindowState.Minimized)
             {
@@ -1286,10 +1563,8 @@ namespace FtpSysPro.Manager.UI
         private void ExitApplication()
         {
             _isClosingForReal = true;
-            trayIcon.Visible = false;
-            operationLogControl?.CleanUp();
+            CleanupResources();
             Close();
-            Application.Exit();
         }
 
         private void OnMainFormClosing(object sender, FormClosingEventArgs e)
@@ -1306,7 +1581,35 @@ namespace FtpSysPro.Manager.UI
                 return;
             }
 
+            CleanupResources();
+        }
+
+        private void CleanupResources()
+        {
+            try { refreshTimer?.Stop(); } catch { }
+            try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
             operationLogControl?.CleanUp();
+            operationRestoreLogControl?.CleanUp();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                CleanupResources();
+                refreshTimer?.Dispose();
+                trayIcon?.Dispose();
+                trayMenu?.Dispose();
+                _jobMenu?.Dispose();
+                _pipeClient?.Dispose();
+                _uiFont?.Dispose();
+                _boldFont?.Dispose();
+                _headerFont?.Dispose();
+                _smallFont?.Dispose();
+                _smallBoldFont?.Dispose();
+                _italicFont?.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         private static string FormatPhase(string phase)

@@ -334,5 +334,127 @@ namespace FtpSysPro.Core.Tests
             Assert.True(File.Exists(Path.Combine(targetRestoreDir, "HR", "employees.csv")));
             Assert.False(File.Exists(Path.Combine(targetRestoreDir, "Sales", "leads.txt")));
         }
+
+        [Fact]
+        public void ZipArchive_ExtractWithStats_HandlesTrailingSeparatorAndSemicolonFolderNames()
+        {
+            var srcDir = Path.Combine(_tempDir, "SemiSrc");
+            var subWithSemi = Path.Combine(srcDir, "Q1;2026");
+            var otherSub = Path.Combine(srcDir, "Other");
+            Directory.CreateDirectory(subWithSemi);
+            Directory.CreateDirectory(otherSub);
+
+            var f1 = Path.Combine(subWithSemi, "report.txt");
+            var f2 = Path.Combine(otherSub, "skip.txt");
+            File.WriteAllText(f1, "Quarterly Data");
+            File.WriteAllText(f2, "Skip Me");
+
+            var zipPath = Path.Combine(_tempDir, "semi.zip");
+            var files = new List<ScannedFile>
+            {
+                new ScannedFile { FullPath = f1, RelativePath = @"Q1;2026\report.txt", SizeBytes = new FileInfo(f1).Length, LastWriteTimeUtc = DateTime.UtcNow },
+                new ScannedFile { FullPath = f2, RelativePath = @"Other\skip.txt", SizeBytes = new FileInfo(f2).Length, LastWriteTimeUtc = DateTime.UtcNow }
+            };
+            ZipArchiveHelper.CreateZipArchive(zipPath, files, 5);
+
+            // Trailing backslash on target directory must NOT trigger false Zip Slip
+            var outDirWithSlash = Path.Combine(_tempDir, "SemiOut") + Path.DirectorySeparatorChar;
+            var stats = ZipArchiveHelper.ExtractZipArchiveWithStats(
+                zipPath,
+                outDirWithSlash,
+                null,
+                true,
+                null,
+                default,
+                null,
+                new List<string> { "Q1;2026" });
+
+            Assert.Equal(1, stats.FilesExtracted);
+            Assert.True(stats.BytesExtracted > 0);
+            Assert.True(File.Exists(Path.Combine(_tempDir, "SemiOut", "Q1;2026", "report.txt")));
+            Assert.False(File.Exists(Path.Combine(_tempDir, "SemiOut", "Other", "skip.txt")));
+        }
+
+        [Fact]
+        public async Task RestoreFromDestination_IsolatesChainsAcrossDifferentJobsInSameRepo()
+        {
+            // Arrange: two different jobs in sibling subfolders inside the same backup repo
+            var repoRoot = Path.Combine(_tempDir, "MultiJobRepo");
+            var jobAFull = Path.Combine(repoRoot, "JobA", "JobA_20261113_080000_FULL");
+            var jobBFull = Path.Combine(repoRoot, "JobB", "JobB_20261113_083000_FULL");
+            var jobAIncr = Path.Combine(repoRoot, "JobA", "JobA_20261113_090000_INCR");
+            Directory.CreateDirectory(jobAFull);
+            Directory.CreateDirectory(jobBFull);
+            Directory.CreateDirectory(jobAIncr);
+
+            File.WriteAllText(Path.Combine(jobAFull, "a_base.txt"), "Job A Base");
+            File.WriteAllText(Path.Combine(jobBFull, "b_secret.txt"), "Job B Secret");
+            File.WriteAllText(Path.Combine(jobAIncr, "a_incr.txt"), "Job A Incr");
+
+            var destConfig = new DestinationConfig { Type = DestinationType.LocalOrUnc, LocalPath = repoRoot };
+            var targetDir = Path.Combine(_tempDir, "RestoredJobA");
+            var engine = new RestoreEngine(_configStore);
+
+            // Act: restore JobA_INCR — must include JobA_FULL and NEVER pull in JobB_FULL!
+            var result = await engine.RestoreFromDestinationToPointInTimeAsync(
+                destConfig,
+                "",
+                "JobA_20261113_090000_INCR",
+                new RestoreOptions { TargetDirectory = targetDir, OverwriteExisting = true });
+
+            Assert.True(result.Success, result.Message);
+            Assert.True(File.Exists(Path.Combine(targetDir, "a_base.txt")));
+            Assert.True(File.Exists(Path.Combine(targetDir, "a_incr.txt")));
+            Assert.False(File.Exists(Path.Combine(targetDir, "b_secret.txt")));
+        }
+
+        [Fact]
+        public async Task RestoreToPointInTime_RejectsPathTraversalInManifestDeletedPaths()
+        {
+            // Arrange: create a real backup + outside victim file, then tamper local manifest with traversal path
+            var repoRoot = Path.Combine(_tempDir, "TraversalRepo");
+            var jobFolder = Path.Combine(repoRoot, "SafeJob");
+            var fullDir = Path.Combine(jobFolder, "SafeJob_20261113_080000_FULL");
+            Directory.CreateDirectory(fullDir);
+            File.WriteAllText(Path.Combine(fullDir, "good.txt"), "Good Content");
+
+            var victimFile = Path.Combine(_tempDir, "victim_outside.txt");
+            File.WriteAllText(victimFile, "DO NOT DELETE");
+
+            var targetDir = Path.Combine(_tempDir, "SafeTarget");
+            Directory.CreateDirectory(targetDir);
+
+            var job = new BackupJob
+            {
+                Id = "safe-job-id",
+                Name = "SafeJob",
+                Destination = new DestinationConfig { Type = DestinationType.LocalOrUnc, LocalPath = repoRoot }
+            };
+
+            var maliciousManifest = new BackupSetManifest
+            {
+                BackupSetId = "SafeJob_20261113_080000_FULL",
+                JobId = job.Id,
+                JobName = job.Name,
+                BackupType = BackupType.Full,
+                BaseFullBackupSetId = "SafeJob_20261113_080000_FULL",
+                CreatedUtc = new DateTime(2026, 11, 13, 8, 0, 0, DateTimeKind.Utc),
+                IsCompressed = false,
+                RelativeLocation = "SafeJob",
+                DeletedRelativePaths = new List<string> { "../victim_outside.txt" }
+            };
+            _configStore.SaveLocalManifest(maliciousManifest);
+
+            var engine = new RestoreEngine(_configStore);
+            var result = await engine.RestoreToPointInTimeAsync(
+                job,
+                maliciousManifest.BackupSetId,
+                new RestoreOptions { TargetDirectory = targetDir, OverwriteExisting = true });
+
+            // Victim file outside target MUST remain untouched!
+            Assert.True(File.Exists(victimFile));
+            Assert.Equal("DO NOT DELETE", File.ReadAllText(victimFile));
+            Assert.False(result.Success);
+        }
     }
 }

@@ -41,21 +41,20 @@ Chào mừng bạn đến với tài liệu hướng dẫn vận hành hệ th�
    - Giao diện đồ hoạ WinForms hiện đại chạy dưới khay hệ thống (System Tray).
    - Dùng để thiết lập cấu hình Job, giám sát tiến độ thực thi trực tiếp, tra cứu nhật ký và thực hiện quy trình phục hồi dữ liệu (Restore).
 
-Hai thành phần giao tiếp an toàn qua giao thức **Named Pipe IPC (`\\.\pipe\FtpSysPro.Pipe`)** với danh sách kiểm soát truy cập (ACL) hạn chế nghiêm ngặt chỉ cấp phép cho nhóm `Administrators` và `SYSTEM`.
+Hai thành phần giao tiếp an toàn qua giao thức **Named Pipe IPC (`\\.\pipe\FtpSysPro.Service.Pipe`)** với danh sách kiểm soát truy cập (ACL) hạn chế nghiêm ngặt chỉ cấp phép cho nhóm `Administrators` và `SYSTEM` (chặn kết nối mạng từ xa và ẩn danh).
 
 ---
 
 ## 2. Cài đặt và Khởi động hệ thống
 
 ### Cài đặt qua bộ cài đặt Setup (.exe)
-1. Tải bộ cài đặt mới nhất `FTPSys_Pro_Setup_v1.2.6.exe` từ thư mục `dist/` hoặc trang [Releases của GitHub](https://github.com/0xAndyNew/FTPSys-Pro/releases).
+1. Tải bộ cài đặt mới nhất `FTPSys_Pro_Setup_v1.3.0.exe` từ thư mục `dist/` hoặc trang [Releases của GitHub](https://github.com/0xAndyNew/FTPSys-Pro/releases).
 2. Nhấp chuột phải vào file cài đặt và chọn **Run as administrator**.
 3. Thực hiện theo hướng dẫn trên màn hình. Trình cài đặt sẽ tự động:
    - Cài đặt các tệp thực thi vào thư mục hệ thống `C:\Program Files\FTPSys Pro\`.
-   - Tạo thư mục dữ liệu bảo mật tại `C:\ProgramData\FtpSysPro\`.
+   - Tạo thư mục dữ liệu bảo mật tại `C:\ProgramData\FtpSysPro\` (chỉ cấp quyền `SYSTEM` và `Administrators`).
    - Đăng ký và kích hoạt Windows Service `FtpSysProService` ở chế độ tự động bật cùng Windows (`Automatic Startup`).
-   - Đăng ký Scheduled Task khởi động ứng dụng khay khi người dùng đăng nhập hệ thống (kèm tuỳ chọn chạy với quyền Quản trị viên).
-   - Tạo biểu tượng lối tắt trên Desktop và Start Menu.
+   - Tạo biểu tượng lối tắt trên Desktop và Start Menu (Manager yêu cầu quyền Quản trị viên và hỗ trợ tự khởi động cùng Windows qua Task Scheduler trong mục Cài đặt).
 
 ### Khởi động ứng dụng quản trị
 - Nhấp đúp vào biểu tượng **FTPSys Pro** trên màn hình Desktop hoặc tìm trong menu Start.

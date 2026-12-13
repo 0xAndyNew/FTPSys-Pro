@@ -20,8 +20,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="System.Windows.Forms" />
-    <Reference Include="System.Drawing" />
     <Reference Include="System.ServiceProcess" />
   </ItemGroup>
 

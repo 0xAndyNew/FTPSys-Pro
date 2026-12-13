@@ -9,7 +9,6 @@ using FtpSysPro.Core.Compression;
 using FtpSysPro.Core.Config;
 using FtpSysPro.Core.Destinations;
 using FtpSysPro.Core.Models;
-using Newtonsoft.Json;
 
 namespace FtpSysPro.Core.Engine
 {
@@ -54,6 +53,9 @@ namespace FtpSysPro.Core.Engine
             IProgress<JobProgressInfo> progress = null,
             CancellationToken cancellationToken = default)
         {
+            if (job == null) throw new ArgumentNullException(nameof(job));
+
+            var stopwatch = Stopwatch.StartNew();
             var result = new BackupRunResult
             {
                 JobId = job.Id,
@@ -70,7 +72,7 @@ namespace FtpSysPro.Core.Engine
                 BackupType = requestedType,
                 CurrentPhase = "Initializing"
             };
-            progress?.Report(progressInfo);
+            ReportProgress(progress, progressInfo, stopwatch);
 
             IDestination destination = null;
             string tempDirForRun = null;
@@ -78,21 +80,19 @@ namespace FtpSysPro.Core.Engine
 
             try
             {
-                // Setup temp directory for this run
                 var baseTemp = string.IsNullOrEmpty(_configStore.TempDirectory)
                     ? Path.Combine(_configStore.BaseDirectory, "temp")
                     : _configStore.TempDirectory;
                 tempDirForRun = Path.Combine(baseTemp, $"run_{result.RunId}");
                 Directory.CreateDirectory(tempDirForRun);
 
-                // Initialize destination
                 destination = _destinationFactory(job.Destination);
 
                 // Step 0: VSS Snapshot (if enabled)
                 if (job.Integrity != null && job.Integrity.EnableVss)
                 {
                     progressInfo.CurrentPhase = "VSS Snapshot";
-                    progress?.Report(progressInfo);
+                    ReportProgress(progress, progressInfo, stopwatch);
                     try
                     {
                         vssContext = new VssSnapshotContext(baseTemp);
@@ -105,11 +105,15 @@ namespace FtpSysPro.Core.Engine
                     }
                 }
 
-                // Step 1: Scan sources
+                // Step 1: Scan sources (directly through VSS shadow mount when active for point-in-time consistency)
                 progressInfo.CurrentPhase = "Scanning";
-                progress?.Report(progressInfo);
+                ReportProgress(progress, progressInfo, stopwatch);
 
-                var scanResult = FileScanner.Scan(job.SourceDirectories, job.ExcludePatterns, cancellationToken);
+                Func<string, string> shadowMapper = (vssContext != null && vssContext.IsActive)
+                    ? (Func<string, string>)vssContext.MapPathToShadow
+                    : null;
+
+                var scanResult = FileScanner.Scan(job.SourceDirectories, job.ExcludePatterns, cancellationToken, shadowMapper);
                 result.ScannedFiles = scanResult.Files.Count;
                 result.ScannedBytes = scanResult.TotalSizeBytes;
                 result.Warnings.AddRange(scanResult.Warnings);
@@ -118,16 +122,9 @@ namespace FtpSysPro.Core.Engine
                 job.SourceFileCount = scanResult.Files.Count;
                 _configStore.AppendJobLog(job.Id, job.Name, "INF", $"Quét nguồn hoàn tất: {scanResult.Files.Count:N0} tệp ({FormatBytes(scanResult.TotalSizeBytes)})");
 
-                // Remap file paths to VSS shadow copy if active
-                if (vssContext != null && vssContext.IsActive)
-                {
-                    foreach (var f in scanResult.Files)
-                    {
-                        f.FullPath = vssContext.MapPathToShadow(f.FullPath);
-                    }
-                }
+                var jobRemoteRoot = SanitizeName(job.Name);
 
-                // Step 2: Determine actual backup type (Incremental -> Full if no previous full exists)
+                // Step 2: Determine actual backup type (Incremental -> Full if no previous full exists on destination)
                 var effectiveType = requestedType;
                 BackupSetManifest previousManifest = null;
                 string baseFullSetId = null;
@@ -145,13 +142,25 @@ namespace FtpSysPro.Core.Engine
                         baseFullSetId = string.IsNullOrEmpty(previousManifest.BaseFullBackupSetId)
                             ? previousManifest.BackupSetId
                             : previousManifest.BaseFullBackupSetId;
+
+                        // Verify that the base Full backup still exists on destination so we never produce orphan incrementals
+                        bool baseFullExists = await VerifyBackupSetExistsOnDestinationAsync(
+                            destination, jobRemoteRoot, baseFullSetId, cancellationToken);
+
+                        if (!baseFullExists)
+                        {
+                            effectiveType = BackupType.Full;
+                            previousManifest = null;
+                            baseFullSetId = null;
+                            result.Warnings.Add("Base Full backup set is missing on destination. Converting Incremental backup to Full backup.");
+                        }
                     }
                 }
 
                 result.BackupType = effectiveType;
                 progressInfo.BackupType = effectiveType;
 
-                // Step 3: Change detection
+                // Step 3: Change detection against cumulative snapshot state
                 var changes = ChangeDetector.Detect(scanResult.Files, effectiveType == BackupType.Full ? null : previousManifest);
                 var filesToBackup = changes.FilesToBackup;
 
@@ -161,28 +170,69 @@ namespace FtpSysPro.Core.Engine
 
                 progressInfo.TotalFiles = filesToBackup.Count;
                 progressInfo.TotalBytes = changes.TotalBytesToBackup;
-                progress?.Report(progressInfo);
+                ReportProgress(progress, progressInfo, stopwatch);
                 _configStore.AppendJobLog(job.Id, job.Name, "INF", $"Phát hiện thay đổi: {filesToBackup.Count:N0} tệp cần sao lưu ({FormatBytes(changes.TotalBytesToBackup)}), {changes.DeletedRelativePaths.Count} tệp đã xóa");
 
-                // Step 4: Prepare backup set name and remote folders
-                var timestamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
+                // Early exit if incremental and zero changes
+                if (filesToBackup.Count == 0 && changes.DeletedRelativePaths.Count == 0 && effectiveType == BackupType.Incremental)
+                {
+                    progressInfo.CurrentPhase = "Completed";
+                    progressInfo.PercentComplete = 100.0;
+                    ReportProgress(progress, progressInfo, stopwatch);
+                    result.Status = result.Warnings.Count > 0 ? JobExecutionStatus.Warning : JobExecutionStatus.Success;
+                    result.Message = "No changes detected since previous backup.";
+                    return result;
+                }
+
+                // Step 3.5: Pre-flight disk space check (if enabled)
+                bool checkDiskSpace = job.Integrity?.CheckFreeDiskSpace ?? true;
+                if (checkDiskSpace && changes.TotalBytesToBackup > 0)
+                {
+                    progressInfo.CurrentPhase = "Checking Disk Space";
+                    ReportProgress(progress, progressInfo, stopwatch);
+
+                    if (job.Compression.Enabled)
+                    {
+                        var tempCheck = DiskSpaceChecker.CheckFreeSpace(tempDirForRun, changes.TotalBytesToBackup, 0.05);
+                        if (!tempCheck.IsSufficient)
+                        {
+                            throw new IOException("Không đủ dung lượng ổ đĩa tạm (Temp): " + tempCheck.ErrorMessage);
+                        }
+                    }
+
+                    if (job.Destination.Type == DestinationType.LocalOrUnc && !string.IsNullOrWhiteSpace(job.Destination.LocalPath))
+                    {
+                        var destCheck = DiskSpaceChecker.CheckFreeSpace(job.Destination.LocalPath, changes.TotalBytesToBackup, 0.0);
+                        if (!destCheck.IsSufficient)
+                        {
+                            throw new IOException("Không đủ dung lượng ổ đĩa đích: " + destCheck.ErrorMessage);
+                        }
+                    }
+                }
+
+                // Step 4: Prepare unique backup set name and remote folder
+                await destination.EnsureDirectoryAsync(jobRemoteRoot, cancellationToken);
+
+                var createdUtc = DateTime.UtcNow;
+                var timestamp = createdUtc.ToString("yyyyMMdd_HHmmss");
                 var typeSuffix = effectiveType == BackupType.Full ? "FULL" : "INCR";
-                var backupSetName = $"{SanitizeName(job.Name)}_{timestamp}_{typeSuffix}";
+                var backupSetName = await ResolveUniqueBackupSetNameAsync(
+                    destination, jobRemoteRoot, SanitizeName(job.Name), timestamp, typeSuffix, job.Compression.Enabled, cancellationToken);
+
                 result.BackupSetName = backupSetName;
                 _configStore.AppendJobLog(job.Id, job.Name, "INF", $"Bộ sao lưu: {backupSetName}");
 
-                var jobRemoteRoot = SanitizeName(job.Name);
                 var setRemoteDir = $"{jobRemoteRoot}/{backupSetName}";
-                await destination.EnsureDirectoryAsync(jobRemoteRoot, cancellationToken);
 
-                // Build manifest
+                // Build manifest (Files = delta in this set; SnapshotFiles = cumulative full snapshot)
                 var manifest = new BackupSetManifest
                 {
+                    ManifestVersion = 2,
                     BackupSetId = backupSetName,
                     JobId = job.Id,
                     JobName = job.Name,
                     BackupType = effectiveType,
-                    CreatedUtc = DateTime.UtcNow,
+                    CreatedUtc = createdUtc,
                     BaseFullBackupSetId = effectiveType == BackupType.Full ? backupSetName : baseFullSetId,
                     PreviousBackupSetId = previousManifest?.BackupSetId ?? string.Empty,
                     IsCompressed = job.Compression.Enabled,
@@ -192,8 +242,7 @@ namespace FtpSysPro.Core.Engine
                     FileCount = filesToBackup.Count
                 };
 
-                // Step 4.5: Configure integrity parameters and initialize manifest (< 1ms instant memory setup)
-                int retryCount = job.Integrity?.NetworkRetryCount ?? 3;
+                int retryCount = Math.Max(1, job.Integrity?.NetworkRetryCount ?? 3);
                 bool verifySha = job.Integrity?.VerifySha256Checksum ?? true;
 
                 foreach (var f in filesToBackup)
@@ -209,19 +258,9 @@ namespace FtpSysPro.Core.Engine
                     });
                 }
 
-                // Immediately transition from Checking Disk Space to active phase so UI reflects progress instantly
                 progressInfo.CurrentPhase = job.Compression.Enabled ? "Compressing" : "Uploading";
                 progressInfo.PercentComplete = 0.0;
-                progress?.Report(progressInfo);
-
-                // If nothing to backup and incremental with no deleted files
-                if (filesToBackup.Count == 0 && changes.DeletedRelativePaths.Count == 0 && effectiveType == BackupType.Incremental)
-                {
-                    result.Status = JobExecutionStatus.Success;
-                    result.Message = "No changes detected since previous backup.";
-                    result.EndTimeUtc = DateTime.UtcNow;
-                    return result;
-                }
+                ReportProgress(progress, progressInfo, stopwatch);
 
                 // Step 5: Transfer / Compress with Retry and Checksum
                 if (job.Compression.Enabled)
@@ -234,8 +273,10 @@ namespace FtpSysPro.Core.Engine
                         jobRemoteRoot,
                         backupSetName,
                         manifest,
+                        result.Warnings,
                         progressInfo,
                         progress,
+                        stopwatch,
                         retryCount,
                         verifySha,
                         cancellationToken);
@@ -251,19 +292,44 @@ namespace FtpSysPro.Core.Engine
                         result.Warnings,
                         progressInfo,
                         progress,
+                        stopwatch,
                         retryCount,
-                        false, // Do not run SHA-256 loop on uncompressed direct copy for maximum native disk throughput
+                        verifySha,
                         cancellationToken);
                 }
 
-                // Step 6: Commit backup manifest locally only (do NOT create or upload any manifest files to destination)
-                progressInfo.CurrentPhase = "Finalizing";
-                progress?.Report(progressInfo);
+                // Update actual backed-up counts after skipping any failed single files
+                result.BackedUpFiles = manifest.Files.Count;
+                result.BackedUpBytes = manifest.Files.Sum(x => x.SizeBytes);
+                manifest.FileCount = manifest.Files.Count;
+                manifest.TotalSizeBytes = result.BackedUpBytes;
 
-                // Save local manifest copy for incremental change detection
+                // Build cumulative SnapshotFiles so subsequent Incremental backups detect changes accurately
+                var snapshotMap = new Dictionary<string, ManifestFileEntry>(StringComparer.OrdinalIgnoreCase);
+                foreach (var unchanged in changes.UnchangedFiles)
+                {
+                    snapshotMap[unchanged.RelativePath] = new ManifestFileEntry
+                    {
+                        SourceRoot = unchanged.SourceRoot,
+                        RelativePath = unchanged.RelativePath,
+                        SizeBytes = unchanged.SizeBytes,
+                        LastWriteTimeUtc = unchanged.LastWriteTimeUtc,
+                        StoredRelativePath = unchanged.RelativePath
+                    };
+                }
+                foreach (var backedUp in manifest.Files)
+                {
+                    snapshotMap[backedUp.RelativePath] = backedUp;
+                }
+                manifest.SnapshotFiles = snapshotMap.Values.ToList();
+
+                // Step 6: Commit backup manifest locally only (Zero-pollute destination per Option A)
+                progressInfo.CurrentPhase = "Finalizing";
+                ReportProgress(progress, progressInfo, stopwatch);
+
                 _configStore.SaveLocalManifest(manifest);
 
-                // Clean up any legacy manifest.json files in destination so no extra files exist
+                // Clean up any legacy manifest.json files if present
                 try
                 {
                     var legacyRoot = $"{jobRemoteRoot}/{backupSetName}.manifest.json";
@@ -277,18 +343,18 @@ namespace FtpSysPro.Core.Engine
 
                 result.ManifestPathOnDestination = string.Empty;
 
-                // Step 7: Apply retention
+                // Step 7: Apply retention (passing ConfigStore + jobId so local catalog stays synced)
                 progressInfo.CurrentPhase = "Applying Retention";
-                progress?.Report(progressInfo);
+                ReportProgress(progress, progressInfo, stopwatch);
 
                 try
                 {
-                    var retention = new RetentionManager(destination);
+                    var retention = new RetentionManager(destination, _configStore, job.Id);
                     var pruned = await retention.ApplyRetentionAsync(jobRemoteRoot, job.Retention, cancellationToken);
                     if (pruned > 0)
                     {
-                        // Pruning old sets per retention policy is normal operation, not a warning
                         Debug.WriteLine($"[BackupEngine] Retention: pruned {pruned} old backup set(s).");
+                        _configStore.AppendJobLog(job.Id, job.Name, "INF", $"Chính sách lưu giữ đã dọn dẹp {pruned} điểm sao lưu cũ.");
                     }
                 }
                 catch (Exception ex)
@@ -296,8 +362,12 @@ namespace FtpSysPro.Core.Engine
                     result.Warnings.Add($"Retention failed: {ex.Message}");
                 }
 
+                progressInfo.CurrentPhase = "Completed";
+                progressInfo.PercentComplete = 100.0;
+                ReportProgress(progress, progressInfo, stopwatch);
+
                 result.Status = result.Warnings.Count > 0 ? JobExecutionStatus.Warning : JobExecutionStatus.Success;
-                result.Message = $"Backup completed successfully. {filesToBackup.Count} files ({FormatBytes(changes.TotalBytesToBackup)}).";
+                result.Message = $"Backup completed successfully. {result.BackedUpFiles} files ({FormatBytes(result.BackedUpBytes)}).";
             }
             catch (OperationCanceledException)
             {
@@ -318,16 +388,13 @@ namespace FtpSysPro.Core.Engine
                 destination?.Dispose();
                 vssContext?.Dispose();
 
-                // Clean up temp dir
                 if (tempDirForRun != null && Directory.Exists(tempDirForRun))
                 {
                     try { Directory.Delete(tempDirForRun, true); } catch { }
                 }
 
-                // Record history
                 _configStore.SaveHistoryRecord(result);
 
-                // Update job state
                 job.LastRunUtc = result.StartTimeUtc;
                 job.LastStatus = result.Status;
                 job.LastMessage = result.Message;
@@ -338,6 +405,51 @@ namespace FtpSysPro.Core.Engine
             return result;
         }
 
+        private static async Task<bool> VerifyBackupSetExistsOnDestinationAsync(
+            IDestination destination,
+            string jobRemoteRoot,
+            string backupSetId,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrEmpty(backupSetId))
+                return false;
+
+            try
+            {
+                if (await destination.FileExistsAsync($"{jobRemoteRoot}/{backupSetId}.zip", cancellationToken))
+                    return true;
+                if (await destination.DirectoryExistsAsync($"{jobRemoteRoot}/{backupSetId}", cancellationToken))
+                    return true;
+            }
+            catch { }
+
+            return false;
+        }
+
+        private static async Task<string> ResolveUniqueBackupSetNameAsync(
+            IDestination destination,
+            string jobRemoteRoot,
+            string sanitizedJobName,
+            string timestamp,
+            string typeSuffix,
+            bool isCompressed,
+            CancellationToken cancellationToken)
+        {
+            string candidate = $"{sanitizedJobName}_{timestamp}_{typeSuffix}";
+            for (int seq = 2; seq <= 20; seq++)
+            {
+                bool exists = isCompressed
+                    ? await destination.FileExistsAsync($"{jobRemoteRoot}/{candidate}.zip", cancellationToken)
+                    : await destination.DirectoryExistsAsync($"{jobRemoteRoot}/{candidate}", cancellationToken);
+
+                if (!exists)
+                    return candidate;
+
+                candidate = $"{sanitizedJobName}_{timestamp}_{seq}_{typeSuffix}";
+            }
+            return $"{sanitizedJobName}_{timestamp}_{Guid.NewGuid().ToString("N").Substring(0, 4)}_{typeSuffix}";
+        }
+
         private static async Task ExecuteCompressedBackupAsync(
             BackupJob job,
             List<ScannedFile> files,
@@ -346,8 +458,10 @@ namespace FtpSysPro.Core.Engine
             string jobRemoteRoot,
             string backupSetName,
             BackupSetManifest manifest,
+            List<string> warnings,
             JobProgressInfo progressInfo,
             IProgress<JobProgressInfo> progress,
+            Stopwatch stopwatch,
             int retryCount,
             bool verifySha256,
             CancellationToken cancellationToken)
@@ -359,20 +473,33 @@ namespace FtpSysPro.Core.Engine
 
             manifest.ArchiveFileName = zipFileName;
 
-            // Compress to local temp
             progressInfo.CurrentPhase = "Compressing";
-            progress?.Report(progressInfo);
+            ReportProgress(progress, progressInfo, stopwatch);
 
-            var password = job.Compression.EncryptWithPassword
-                ? SecretProtector.Unprotect(job.Compression.PasswordProtected)
-                : null;
+            string password = null;
+            if (job.Compression.EncryptWithPassword)
+            {
+                if (!SecretProtector.TryUnprotect(job.Compression.PasswordProtected, out password, out var decryptErr) ||
+                    string.IsNullOrEmpty(password))
+                {
+                    throw new InvalidOperationException("ZIP encryption is enabled but password is missing or could not be decrypted." +
+                        (decryptErr != null ? " (" + decryptErr.Message + ")" : ""));
+                }
+            }
 
+            long lastCompressReportMs = 0;
             var compressProgress = new Progress<long>(bytes =>
             {
-                progressInfo.ProcessedBytes = bytes;
-                if (progressInfo.TotalBytes > 0)
-                    progressInfo.PercentComplete = Math.Min(50.0, (double)bytes / progressInfo.TotalBytes * 50.0);
-                progress?.Report(progressInfo);
+                var nowMs = stopwatch.ElapsedMilliseconds;
+                if (nowMs - lastCompressReportMs < 150 && bytes < progressInfo.TotalBytes) return;
+                lastCompressReportMs = nowMs;
+
+                var snap = progressInfo.Clone();
+                snap.ProcessedBytes = bytes;
+                if (snap.TotalBytes > 0)
+                    snap.PercentComplete = Math.Min(50.0, (double)bytes / snap.TotalBytes * 50.0);
+                snap.Elapsed = stopwatch.Elapsed;
+                progress?.Report(snap);
             });
 
             await Task.Run(() =>
@@ -383,7 +510,8 @@ namespace FtpSysPro.Core.Engine
                     (int)job.Compression.Level,
                     password,
                     compressProgress,
-                    cancellationToken);
+                    cancellationToken,
+                    warnings);
             }, cancellationToken);
 
             // Compute local SHA-256 before upload
@@ -391,55 +519,74 @@ namespace FtpSysPro.Core.Engine
             if (verifySha256)
             {
                 progressInfo.CurrentPhase = "Calculating Checksum";
-                progress?.Report(progressInfo);
-                localSha = ChecksumVerifier.ComputeSha256(localZipPath, cancellationToken);
+                ReportProgress(progress, progressInfo, stopwatch);
+                localSha = await Task.Run(() => ChecksumVerifier.ComputeSha256(localZipPath, cancellationToken), cancellationToken);
             }
 
-            // Upload zip file with retry
+            // Upload zip file with retry; clean up partial on any failure
             progressInfo.CurrentPhase = "Uploading";
             var zipSize = new FileInfo(localZipPath).Length;
             progressInfo.TotalBytes = zipSize;
-            progress?.Report(progressInfo);
+            progressInfo.ProcessedBytes = 0;
+            progressInfo.PercentComplete = 50.0;
+            ReportProgress(progress, progressInfo, stopwatch);
 
+            long lastUploadReportMs = 0;
             var uploadProgress = new Progress<long>(bytes =>
             {
-                progressInfo.ProcessedBytes = bytes;
+                var nowMs = stopwatch.ElapsedMilliseconds;
+                if (nowMs - lastUploadReportMs < 150 && bytes < zipSize) return;
+                lastUploadReportMs = nowMs;
+
+                var snap = progressInfo.Clone();
+                snap.ProcessedBytes = bytes;
                 if (zipSize > 0)
-                    progressInfo.PercentComplete = 50.0 + ((double)bytes / zipSize * 50.0);
-                progress?.Report(progressInfo);
+                    snap.PercentComplete = Math.Min(99.0, 50.0 + ((double)bytes / zipSize * 50.0));
+                snap.Elapsed = stopwatch.Elapsed;
+                progress?.Report(snap);
             });
 
-            await RetryHelper.ExecuteWithRetryAsync(
-                () => destination.UploadFileAsync(localZipPath, remoteZipPartial, uploadProgress, cancellationToken),
-                retryCount,
-                3000,
-                null,
-                cancellationToken);
-
-            // Verify checksum at destination if enabled
-            if (verifySha256 && !string.IsNullOrEmpty(localSha))
+            try
             {
-                progressInfo.CurrentPhase = "Verifying Checksum";
-                progress?.Report(progressInfo);
+                await RetryHelper.ExecuteWithRetryAsync(
+                    () => destination.UploadFileAsync(localZipPath, remoteZipPartial, uploadProgress, cancellationToken),
+                    retryCount,
+                    3000,
+                    null,
+                    cancellationToken);
 
-                using (var remoteStream = await destination.OpenReadStreamAsync(remoteZipPartial, cancellationToken))
+                if (verifySha256 && !string.IsNullOrEmpty(localSha))
                 {
-                    var remoteSha = await ChecksumVerifier.ComputeSha256Async(remoteStream, cancellationToken);
-                    if (!ChecksumVerifier.VerifyChecksum(localSha, remoteSha))
+                    progressInfo.CurrentPhase = "Verifying Checksum";
+                    ReportProgress(progress, progressInfo, stopwatch);
+
+                    using (var remoteStream = await destination.OpenReadStreamAsync(remoteZipPartial, cancellationToken))
                     {
-                        throw new InvalidOperationException($"Checksum verification failed for '{zipFileName}'. " +
-                            $"Nguồn ({localSha}) không khớp với đích ({remoteSha}). Dữ liệu có thể bị lỗi đường truyền.");
+                        var remoteSha = await ChecksumVerifier.ComputeSha256Async(remoteStream, cancellationToken);
+                        if (!ChecksumVerifier.VerifyChecksum(localSha, remoteSha))
+                        {
+                            throw new InvalidOperationException($"Checksum verification failed for '{zipFileName}'. " +
+                                $"Nguồn ({localSha}) không khớp với đích ({remoteSha}). Dữ liệu có thể bị lỗi đường truyền.");
+                        }
                     }
                 }
-            }
 
-            // Commit upload by renaming partial to final
-            await RetryHelper.ExecuteWithRetryAsync(
-                () => destination.RenameAsync(remoteZipPartial, remoteZipFinal, cancellationToken),
-                retryCount,
-                2000,
-                null,
-                cancellationToken);
+                await RetryHelper.ExecuteWithRetryAsync(
+                    () => destination.RenameAsync(remoteZipPartial, remoteZipFinal, cancellationToken),
+                    retryCount,
+                    2000,
+                    null,
+                    cancellationToken);
+            }
+            catch
+            {
+                try
+                {
+                    await destination.DeleteFileAsync(remoteZipPartial, CancellationToken.None);
+                }
+                catch { }
+                throw;
+            }
         }
 
         private static async Task ExecuteUncompressedBackupAsync(
@@ -451,13 +598,17 @@ namespace FtpSysPro.Core.Engine
             List<string> warnings,
             JobProgressInfo progressInfo,
             IProgress<JobProgressInfo> progress,
+            Stopwatch stopwatch,
             int retryCount,
             bool verifySha256,
             CancellationToken cancellationToken)
         {
+            await destination.EnsureDirectoryAsync(setRemoteDir, cancellationToken);
+
             progressInfo.CurrentPhase = "Uploading";
             long totalBytesUploaded = 0;
             int fileIndex = 0;
+            long lastReportMs = 0;
 
             foreach (var file in files)
             {
@@ -467,41 +618,61 @@ namespace FtpSysPro.Core.Engine
                 progressInfo.CurrentFile = file.RelativePath;
                 progressInfo.ProcessedFiles = fileIndex;
                 progressInfo.CurrentPhase = "Uploading";
+                progressInfo.ProcessedBytes = totalBytesUploaded;
                 if (progressInfo.TotalBytes > 0)
                     progressInfo.PercentComplete = Math.Min(100.0, (double)totalBytesUploaded / progressInfo.TotalBytes * 100.0);
-                progress?.Report(progressInfo);
+
+                var nowMs = stopwatch.ElapsedMilliseconds;
+                if (nowMs - lastReportMs >= 150 || fileIndex == 1 || fileIndex == files.Count)
+                {
+                    lastReportMs = nowMs;
+                    ReportProgress(progress, progressInfo, stopwatch);
+                }
 
                 var remoteFilePath = $"{setRemoteDir}/{file.RelativePath.Replace('\\', '/')}";
+                var remotePartialPath = remoteFilePath + ".partial";
+                long baseOffset = totalBytesUploaded;
+                long lastFileProgressMs = 0;
 
                 var fileProgress = new Progress<long>(bytes =>
                 {
-                    var currentTotal = totalBytesUploaded + bytes;
-                    progressInfo.ProcessedBytes = currentTotal;
-                    if (progressInfo.TotalBytes > 0)
-                        progressInfo.PercentComplete = Math.Min(100.0, (double)currentTotal / progressInfo.TotalBytes * 100.0);
-                    progress?.Report(progressInfo);
+                    var curMs = stopwatch.ElapsedMilliseconds;
+                    if (curMs - lastFileProgressMs < 150) return;
+                    lastFileProgressMs = curMs;
+
+                    var snap = progressInfo.Clone();
+                    var currentTotal = baseOffset + bytes;
+                    snap.ProcessedBytes = currentTotal;
+                    if (snap.TotalBytes > 0)
+                        snap.PercentComplete = Math.Min(100.0, (double)currentTotal / snap.TotalBytes * 100.0);
+                    snap.Elapsed = stopwatch.Elapsed;
+                    progress?.Report(snap);
                 });
 
                 try
                 {
+                    string localSha = null;
+                    if (verifySha256)
+                    {
+                        localSha = await Task.Run(() => ChecksumVerifier.ComputeSha256(file.FullPath, cancellationToken), cancellationToken);
+                    }
+
                     await RetryHelper.ExecuteWithRetryAsync(
-                        () => destination.UploadFileAsync(file.FullPath, remoteFilePath, fileProgress, cancellationToken),
+                        () => destination.UploadFileAsync(file.FullPath, remotePartialPath, fileProgress, cancellationToken),
                         retryCount,
                         2000,
                         null,
                         cancellationToken);
 
-                    // Verify file checksum after upload if enabled
-                    if (verifySha256)
+                    if (verifySha256 && !string.IsNullOrEmpty(localSha))
                     {
-                        var localSha = ChecksumVerifier.ComputeSha256(file.FullPath, cancellationToken);
-                        var manifestEntry = manifest?.Files.Find(x => x.RelativePath == file.RelativePath);
+                        var manifestEntry = manifest?.Files.Find(x => x.RelativePath.Equals(file.RelativePath, StringComparison.OrdinalIgnoreCase));
                         if (manifestEntry != null)
                         {
                             manifestEntry.Sha256 = localSha;
                         }
 
-                        using (var remoteStream = await destination.OpenReadStreamAsync(remoteFilePath, cancellationToken))
+                        using (var remoteStream = await destination.OpenReadStreamAsync(remotePartialPath, cancellationToken))
                         {
                             var remoteSha = await ChecksumVerifier.ComputeSha256Async(remoteStream, cancellationToken);
                             if (!ChecksumVerifier.VerifyChecksum(localSha, remoteSha))
@@ -512,53 +683,57 @@ namespace FtpSysPro.Core.Engine
                         }
                     }
 
+                    await RetryHelper.ExecuteWithRetryAsync(
+                        () => destination.RenameAsync(remotePartialPath, remoteFilePath, cancellationToken),
+                        retryCount,
+                        2000,
+                        null,
+                        cancellationToken);
+
                     totalBytesUploaded += file.SizeBytes;
-                    progressInfo.ProcessedBytes = totalBytesUploaded;
-                    if (progressInfo.TotalBytes > 0)
-                        progressInfo.PercentComplete = Math.Min(100.0, (double)totalBytesUploaded / progressInfo.TotalBytes * 100.0);
-                    progress?.Report(progressInfo);
                 }
                 catch (OperationCanceledException)
                 {
+                    try { await destination.DeleteFileAsync(remotePartialPath, CancellationToken.None); } catch { }
                     throw;
                 }
                 catch (Exception ex)
                 {
+                    try { await destination.DeleteFileAsync(remotePartialPath, CancellationToken.None); } catch { }
+
                     if (RetryHelper.IsDiskFull(ex))
                     {
                         throw new IOException("Ổ đĩa đích đã đầy (Disk Full). Đã dừng tác vụ sao lưu.", ex);
                     }
 
-                    // Isolate single-file errors so one inaccessible/failing file doesn't stop the entire multi-GB backup job
                     Serilog.Log.Warning("[BackupEngine] [Job '{JobName}'] Cảnh báo: Lỗi sao lưu tệp '{FilePath}': {Message}. Bỏ qua tệp này và tiếp tục sao lưu.", jobName, file.RelativePath, ex.Message);
                     warnings?.Add($"Lỗi sao lưu '{file.RelativePath}': {ex.Message}");
-                    manifest?.Files.RemoveAll(x => x.RelativePath == file.RelativePath);
+                    manifest?.Files.RemoveAll(x => x.RelativePath.Equals(file.RelativePath, StringComparison.OrdinalIgnoreCase));
                 }
             }
 
+            progressInfo.ProcessedBytes = totalBytesUploaded;
             progressInfo.PercentComplete = 100.0;
-            progress?.Report(progressInfo);
+            ReportProgress(progress, progressInfo, stopwatch);
+        }
+
+        private static void ReportProgress(IProgress<JobProgressInfo> progress, JobProgressInfo info, Stopwatch stopwatch)
+        {
+            if (progress == null) return;
+            var snap = info.Clone();
+            snap.Elapsed = stopwatch.Elapsed;
+            progress.Report(snap);
         }
 
         private static string SanitizeName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return "Job";
-            foreach (var c in Path.GetInvalidFileNameChars())
-                name = name.Replace(c, '_');
-            return name.Trim();
+            return ConfigStore.Sanitize(name);
         }
 
         private static string FormatBytes(long bytes)
         {
-            string[] suffixes = { "B", "KB", "MB", "GB", "TB" };
-            int i = 0;
-            double dbl = bytes;
-            while (dbl >= 1024 && i < suffixes.Length - 1)
-            {
-                dbl /= 1024;
-                i++;
-            }
-            return $"{dbl:0.##} {suffixes[i]}";
+            return SubFolderStats.FormatSizeBytes(bytes);
         }
     }
 }

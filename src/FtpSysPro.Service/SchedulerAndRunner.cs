@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,81 +13,272 @@ using Serilog;
 
 namespace FtpSysPro.Service
 {
+    /// <summary>
+    /// Thread-safe, dynamically resizable async concurrency gate that supports clean cancellation
+    /// while waiting in queue without leaking permits.
+    /// </summary>
+    internal sealed class AsyncConcurrencyGate
+    {
+        private readonly object _gateLock = new object();
+        private readonly LinkedList<TaskCompletionSource<bool>> _waiters = new LinkedList<TaskCompletionSource<bool>>();
+        private int _maxConcurrency;
+        private int _currentCount;
+
+        public AsyncConcurrencyGate(int maxConcurrency)
+        {
+            _maxConcurrency = Math.Max(1, maxConcurrency);
+        }
+
+        public void SetMaxConcurrency(int newMax)
+        {
+            var toRelease = new List<TaskCompletionSource<bool>>();
+            lock (_gateLock)
+            {
+                _maxConcurrency = Math.Max(1, newMax);
+                while (_currentCount < _maxConcurrency && _waiters.Count > 0)
+                {
+                    var node = _waiters.First;
+                    _waiters.RemoveFirst();
+                    if (!node.Value.Task.IsCompleted)
+                    {
+                        _currentCount++;
+                        toRelease.Add(node.Value);
+                    }
+                }
+            }
+
+            foreach (var tcs in toRelease)
+            {
+                tcs.TrySetResult(true);
+            }
+        }
+
+        public Task WaitAsync(CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+
+            TaskCompletionSource<bool> tcs;
+            LinkedListNode<TaskCompletionSource<bool>> node;
+
+            lock (_gateLock)
+            {
+                if (_currentCount < _maxConcurrency)
+                {
+                    _currentCount++;
+                    return Task.CompletedTask;
+                }
+
+                tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                node = _waiters.AddLast(tcs);
+            }
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                var reg = cancellationToken.Register(() =>
+                {
+                    bool removed = false;
+                    lock (_gateLock)
+                    {
+                        if (node.List == _waiters)
+                        {
+                            _waiters.Remove(node);
+                            removed = true;
+                        }
+                    }
+
+                    if (removed)
+                    {
+                        tcs.TrySetCanceled(cancellationToken);
+                    }
+                });
+
+                return WaitAndDisposeRegistrationAsync(tcs.Task, reg);
+            }
+
+            return tcs.Task;
+        }
+
+        private static async Task WaitAndDisposeRegistrationAsync(Task waitTask, CancellationTokenRegistration reg)
+        {
+            using (reg)
+            {
+                await waitTask.ConfigureAwait(false);
+            }
+        }
+
+        public void Release()
+        {
+            TaskCompletionSource<bool> nextWaiter = null;
+            lock (_gateLock)
+            {
+                while (_waiters.Count > 0)
+                {
+                    var node = _waiters.First;
+                    _waiters.RemoveFirst();
+                    if (!node.Value.Task.IsCompleted)
+                    {
+                        if (_currentCount <= _maxConcurrency)
+                        {
+                            // Transfer slot directly to next waiter (_currentCount stays unchanged)
+                            nextWaiter = node.Value;
+                            break;
+                        }
+                    }
+                }
+
+                if (nextWaiter == null && _currentCount > 0)
+                {
+                    _currentCount--;
+                }
+            }
+
+            nextWaiter?.TrySetResult(true);
+        }
+    }
+
     public class JobRunner
     {
         private readonly ConfigStore _configStore;
+        private readonly AsyncConcurrencyGate _concurrencyGate;
         private readonly ConcurrentDictionary<string, CancellationTokenSource> _runningJobs = new ConcurrentDictionary<string, CancellationTokenSource>();
+        private readonly ConcurrentDictionary<string, Task> _activeTasks = new ConcurrentDictionary<string, Task>();
         private readonly ConcurrentDictionary<string, JobProgressInfo> _jobProgress = new ConcurrentDictionary<string, JobProgressInfo>();
-        private readonly SemaphoreSlim _concurrencySemaphore;
 
-        public JobRunner(ConfigStore configStore, int maxConcurrent = 2)
+        public JobRunner(ConfigStore configStore, int maxConcurrentJobs = 2)
         {
-            _configStore = configStore;
-            _concurrencySemaphore = new SemaphoreSlim(Math.Max(1, maxConcurrent), Math.Max(1, maxConcurrent));
+            _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
+            _concurrencyGate = new AsyncConcurrencyGate(Math.Max(1, maxConcurrentJobs));
         }
 
-        public bool IsJobRunning(string jobId) => _runningJobs.ContainsKey(jobId);
+        public void UpdateMaxConcurrency(int maxConcurrentJobs)
+        {
+            _concurrencyGate.SetMaxConcurrency(Math.Max(1, maxConcurrentJobs));
+        }
 
-        public List<string> GetRunningJobIds() => _runningJobs.Keys.ToList();
+        public bool IsJobRunning(string jobId) => !string.IsNullOrEmpty(jobId) && _runningJobs.ContainsKey(jobId);
+
+        public IEnumerable<string> GetRunningJobIds() => _runningJobs.Keys.ToList();
 
         public JobProgressInfo GetProgress(string jobId)
         {
-            _jobProgress.TryGetValue(jobId, out var p);
-            return p;
+            if (string.IsNullOrEmpty(jobId)) return null;
+            return _jobProgress.TryGetValue(jobId, out var info) ? info : null;
         }
 
         public bool CancelJob(string jobId)
         {
+            if (string.IsNullOrEmpty(jobId)) return false;
+
             if (_runningJobs.TryGetValue(jobId, out var cts))
             {
-                cts.Cancel();
-                return true;
+                try
+                {
+                    cts.Cancel();
+                    return true;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return false;
+                }
             }
             return false;
         }
 
-        public async Task<BackupRunResult> RunJobAsync(BackupJob job, BackupType backupType)
+        public async Task CancelAllAndWaitAsync(TimeSpan timeout)
+        {
+            foreach (var kvp in _runningJobs.ToArray())
+            {
+                try { kvp.Value.Cancel(); } catch (ObjectDisposedException) { } catch { }
+            }
+
+            var tasks = _activeTasks.Values.ToArray();
+            if (tasks.Length == 0)
+                return;
+
+            try
+            {
+                var all = Task.WhenAll(tasks);
+                await Task.WhenAny(all, Task.Delay(timeout)).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        public Task<BackupRunResult> RunJobAsync(BackupJob job, BackupType backupType)
         {
             if (job == null) throw new ArgumentNullException(nameof(job));
 
             var cts = new CancellationTokenSource();
             if (!_runningJobs.TryAdd(job.Id, cts))
             {
-                return new BackupRunResult
+                cts.Dispose();
+                return Task.FromResult(new BackupRunResult
                 {
                     JobId = job.Id,
                     JobName = job.Name,
                     Status = JobExecutionStatus.Failed,
                     Message = "Job is already running."
-                };
+                });
             }
 
-            await _concurrencySemaphore.WaitAsync(cts.Token);
+            // Publish initial Queued progress immediately so GetRunningJobs never returns empty before first callback
+            _jobProgress[job.Id] = new JobProgressInfo
+            {
+                JobId = job.Id,
+                JobName = job.Name,
+                BackupType = backupType,
+                CurrentPhase = "Queued",
+                PercentComplete = 0
+            };
+
+            var runTask = ExecuteJobInternalAsync(job, backupType, cts);
+            _activeTasks[job.Id] = runTask;
+            return runTask;
+        }
+
+        private async Task<BackupRunResult> ExecuteJobInternalAsync(BackupJob job, BackupType backupType, CancellationTokenSource cts)
+        {
+            bool acquired = false;
             try
             {
+                await _concurrencyGate.WaitAsync(cts.Token).ConfigureAwait(false);
+                acquired = true;
+
                 Log.Information("[Job '{JobName}'] Bắt đầu sao lưu ({Type})...", job.Name, backupType);
                 _configStore.AppendJobLog(job.Id, job.Name, "INF", $"Bắt đầu sao lưu ({backupType})...");
 
                 var progress = new Progress<JobProgressInfo>(p =>
                 {
-                    _jobProgress[job.Id] = p;
+                    if (p != null)
+                        _jobProgress[job.Id] = p;
                 });
 
                 var engine = new BackupEngine(_configStore);
-                var result = await engine.ExecuteBackupAsync(job, backupType, progress, cts.Token);
+                var result = await engine.ExecuteBackupAsync(job, backupType, progress, cts.Token).ConfigureAwait(false);
 
-                // Save config to persist updated LastRun / status
-                var cfg = _configStore.LoadConfig();
-                var existingJob = cfg.Jobs.FirstOrDefault(j => j.Id == job.Id);
-                if (existingJob != null)
+                // Atomically persist updated runtime metadata (including SourceSizeBytes & UTC NextRunUtc)
+                AppConfig updatedCfg = null;
+                try
                 {
-                    existingJob.LastRunUtc = job.LastRunUtc;
-                    existingJob.LastStatus = job.LastStatus;
-                    existingJob.LastMessage = job.LastMessage;
-                    existingJob.LastSizeBytes = job.LastSizeBytes;
-                    existingJob.LastFileCount = job.LastFileCount;
-                    existingJob.NextRunUtc = ScheduleCalculator.GetNextJobRun(existingJob, DateTime.Now);
-                    _configStore.SaveConfig(cfg);
+                    updatedCfg = _configStore.UpdateConfig(cfg =>
+                    {
+                        var existingJob = cfg.Jobs?.FirstOrDefault(j => j.Id == job.Id);
+                        if (existingJob != null)
+                        {
+                            existingJob.LastRunUtc = job.LastRunUtc;
+                            existingJob.LastStatus = job.LastStatus;
+                            existingJob.LastMessage = job.LastMessage;
+                            existingJob.LastSizeBytes = job.LastSizeBytes;
+                            existingJob.LastFileCount = job.LastFileCount;
+                            existingJob.SourceSizeBytes = job.SourceSizeBytes;
+                            existingJob.SourceFileCount = job.SourceFileCount;
+                            existingJob.NextRunUtc = ScheduleCalculator.GetNextJobRun(existingJob, DateTime.Now)?.ToUniversalTime();
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "[Job '{JobName}'] Không thể cập nhật trạng thái Job vào config.json", job.Name);
                 }
 
                 // Log warnings if any
@@ -104,10 +294,11 @@ namespace FtpSysPro.Service
                 // Send email notification
                 try
                 {
-                    if (cfg.Settings.Smtp != null && cfg.Settings.Smtp.Enabled && job.Notification.Enabled)
+                    var smtp = updatedCfg?.Settings?.Smtp ?? _configStore.LoadConfig().Settings?.Smtp;
+                    if (smtp != null && smtp.Enabled && job.Notification != null && job.Notification.Enabled)
                     {
-                        var notifier = new EmailNotifier(cfg.Settings.Smtp);
-                        await notifier.SendJobNotificationAsync(job, result, CancellationToken.None);
+                        var notifier = new EmailNotifier(smtp);
+                        await notifier.SendJobNotificationAsync(job, result, CancellationToken.None).ConfigureAwait(false);
                     }
                 }
                 catch (Exception ex)
@@ -120,6 +311,11 @@ namespace FtpSysPro.Service
                     Log.Error("[Job '{JobName}'] Thất bại: {Message}", job.Name, result.Message);
                     _configStore.AppendJobLog(job.Id, job.Name, "ERR", $"Thất bại: {result.Message}");
                 }
+                else if (result.Status == JobExecutionStatus.Cancelled)
+                {
+                    Log.Warning("[Job '{JobName}'] Đã hủy: {Message}", job.Name, result.Message);
+                    _configStore.AppendJobLog(job.Id, job.Name, "WRN", $"Đã hủy: {result.Message}");
+                }
                 else
                 {
                     Log.Information("[Job '{JobName}'] Hoàn tất với trạng thái {Status}: {Message} (Sao lưu: {Files} tệp, {Size} bytes)",
@@ -130,12 +326,46 @@ namespace FtpSysPro.Service
                 }
                 return result;
             }
+            catch (OperationCanceledException)
+            {
+                var cancelResult = new BackupRunResult
+                {
+                    JobId = job.Id,
+                    JobName = job.Name,
+                    BackupType = backupType,
+                    StartTimeUtc = DateTime.UtcNow,
+                    EndTimeUtc = DateTime.UtcNow,
+                    Status = JobExecutionStatus.Cancelled,
+                    Message = "Backup was cancelled while queued."
+                };
+                Log.Warning("[Job '{JobName}'] Đã hủy khi đang chờ hàng đợi.", job.Name);
+                _configStore.AppendJobLog(job.Id, job.Name, "WRN", "Đã hủy khi đang chờ hàng đợi.");
+                return cancelResult;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "[Job '{JobName}'] Lỗi không mong muốn khi thực thi tác vụ", job.Name);
+                return new BackupRunResult
+                {
+                    JobId = job.Id,
+                    JobName = job.Name,
+                    BackupType = backupType,
+                    StartTimeUtc = DateTime.UtcNow,
+                    EndTimeUtc = DateTime.UtcNow,
+                    Status = JobExecutionStatus.Failed,
+                    Message = "Unexpected error: " + ex.Message
+                };
+            }
             finally
             {
-                _concurrencySemaphore.Release();
+                if (acquired)
+                {
+                    _concurrencyGate.Release();
+                }
                 _runningJobs.TryRemove(job.Id, out _);
+                _activeTasks.TryRemove(job.Id, out _);
                 _jobProgress.TryRemove(job.Id, out _);
-                cts.Dispose();
+                try { cts.Dispose(); } catch { }
             }
         }
     }
@@ -144,83 +374,84 @@ namespace FtpSysPro.Service
     {
         private readonly ConfigStore _configStore;
         private readonly JobRunner _runner;
+        private readonly ConcurrentDictionary<string, DateTime> _lastFiredOccurrence = new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private System.Threading.Timer _timer;
-        private bool _isChecking;
-        private readonly object _lock = new object();
+        private int _isChecking;
+        private DateTime _lastCheckLocal;
+        private bool _disposed;
 
         public SchedulerHost(ConfigStore configStore, JobRunner runner)
         {
-            _configStore = configStore;
-            _runner = runner;
+            _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
+            _runner = runner ?? throw new ArgumentNullException(nameof(runner));
         }
 
         public void Start()
         {
-            // Update initial NextRunUtc for all jobs
+            _lastCheckLocal = DateTime.Now;
             RefreshNextRunTimes();
+            TriggerMissedCatchUpRuns();
 
-            // Check every 30 seconds
-            _timer = new System.Threading.Timer(OnTimerTick, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30));
+            // Poll every 15 seconds using exact (lastCheck, now] interval + per-occurrence deduplication
+            _timer = new System.Threading.Timer(OnTimerTick, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15));
             Log.Information("Scheduler host started");
         }
 
         public void Stop()
         {
-            _timer?.Change(Timeout.Infinite, 0);
+            try { _timer?.Change(Timeout.Infinite, 0); } catch { }
             Log.Information("Scheduler host stopped");
         }
 
         public void RefreshNextRunTimes()
         {
-            lock (_lock)
+            try
             {
-                var cfg = _configStore.LoadConfig();
-                bool changed = false;
                 var now = DateTime.Now;
-
-                foreach (var job in cfg.Jobs)
+                _configStore.UpdateConfig(cfg =>
                 {
-                    var next = ScheduleCalculator.GetNextJobRun(job, now);
-                    if (job.NextRunUtc != next)
+                    if (cfg?.Jobs == null) return;
+                    foreach (var job in cfg.Jobs)
                     {
-                        job.NextRunUtc = next;
-                        changed = true;
+                        job.NextRunUtc = ScheduleCalculator.GetNextJobRun(job, now)?.ToUniversalTime();
                     }
-                }
-
-                if (changed)
-                {
-                    _configStore.SaveConfig(cfg);
-                }
+                });
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Failed to refresh NextRunUtc values");
             }
         }
 
-        private async void OnTimerTick(object state)
+        private void TriggerMissedCatchUpRuns()
         {
-            if (_isChecking) return;
-            _isChecking = true;
-
             try
             {
                 var cfg = _configStore.LoadConfig();
-                var now = DateTime.Now;
+                if (cfg?.Jobs == null) return;
 
-                foreach (var job in cfg.Jobs.Where(j => j.Enabled))
+                var now = DateTime.Now;
+                foreach (var job in cfg.Jobs.Where(j => j != null && j.Enabled))
                 {
-                    if (_runner.IsJobRunning(job.Id))
+                    if (_runner.IsJobRunning(job.Id) || job.Schedules == null || !job.LastRunUtc.HasValue)
                         continue;
 
-                    foreach (var s in job.Schedules.Where(s => s.Enabled))
-                    {
-                        var next = ScheduleCalculator.GetNextRun(s, now.AddSeconds(-35));
-                        if (!next.HasValue) continue;
+                    var lastRunLocal = job.LastRunUtc.Value.ToLocalTime();
+                    // Cap lookback window to 7 days to avoid firing ancient stale schedules
+                    var lookbackStart = (now - lastRunLocal).TotalDays > 7 ? now.AddDays(-7) : lastRunLocal;
 
-                        // If scheduled time has arrived within the last 40 seconds window
-                        var diff = (now - next.Value).TotalSeconds;
-                        if (diff >= 0 && diff <= 40)
+                    foreach (var s in job.Schedules.Where(s => s != null && s.Enabled && s.MissedRunCatchUp))
+                    {
+                        var missedOccurrence = ScheduleCalculator.GetNextRun(s, lookbackStart);
+                        if (missedOccurrence.HasValue && missedOccurrence.Value < now)
                         {
-                            Log.Information("[Job '{JobName}'] Lịch chạy '{ScheduleName}' được kích hoạt (Chế độ: {BackupType})", job.Name, s.Name, job.BackupType);
-                            _ = Task.Run(() => _runner.RunJobAsync(job, job.BackupType));
+                            var key = $"{job.Id}|{s.Id}";
+                            _lastFiredOccurrence[key] = missedOccurrence.Value;
+                            Log.Information("[Job '{JobName}'] Chạy bù lịch bị lỡ '{ScheduleName}' (mốc {ScheduledTime:yyyy-MM-dd HH:mm})",
+                                job.Name, s.Name, missedOccurrence.Value);
+                            _configStore.AppendJobLog(job.Id, job.Name, "INF",
+                                $"Chạy bù lịch bị lỡ '{s.Name}' (mốc {missedOccurrence.Value:yyyy-MM-dd HH:mm})");
+                            FireJobSafely(job, job.BackupType);
                             break;
                         }
                     }
@@ -228,16 +459,92 @@ namespace FtpSysPro.Service
             }
             catch (Exception ex)
             {
+                Log.Warning(ex, "Error checking missed catch-up runs on startup");
+            }
+        }
+
+        private void OnTimerTick(object state)
+        {
+            if (Interlocked.Exchange(ref _isChecking, 1) == 1)
+                return;
+
+            try
+            {
+                var now = DateTime.Now;
+                var checkFrom = _lastCheckLocal;
+
+                // Handle backwards clock adjustment cleanly
+                if (checkFrom > now)
+                {
+                    checkFrom = now.AddSeconds(-15);
+                }
+
+                // If system resumed from sleep/hibernate (gap > 2 min), allow catch-up for schedules with MissedRunCatchUp
+                bool wasLargeGap = (now - checkFrom).TotalMinutes > 2;
+
+                var cfg = _configStore.LoadConfig();
+                if (cfg?.Jobs != null)
+                {
+                    foreach (var job in cfg.Jobs.Where(j => j != null && j.Enabled))
+                    {
+                        if (_runner.IsJobRunning(job.Id) || job.Schedules == null)
+                            continue;
+
+                        foreach (var s in job.Schedules.Where(s => s != null && s.Enabled))
+                        {
+                            var effectiveFrom = (wasLargeGap && !s.MissedRunCatchUp)
+                                ? now.AddSeconds(-20)
+                                : checkFrom;
+
+                            var next = ScheduleCalculator.GetNextRun(s, effectiveFrom);
+                            if (!next.HasValue || next.Value > now)
+                                continue;
+
+                            var key = $"{job.Id}|{s.Id}";
+                            if (_lastFiredOccurrence.TryGetValue(key, out var lastFired) && lastFired == next.Value)
+                                continue;
+
+                            _lastFiredOccurrence[key] = next.Value;
+                            Log.Information("[Job '{JobName}'] Lịch chạy '{ScheduleName}' được kích hoạt (Chế độ: {BackupType}, mốc {Scheduled:HH:mm:ss})",
+                                job.Name, s.Name, job.BackupType, next.Value);
+                            FireJobSafely(job, job.BackupType);
+                            break;
+                        }
+                    }
+                }
+
+                _lastCheckLocal = now;
+            }
+            catch (Exception ex)
+            {
                 Log.Error(ex, "Error during scheduler tick");
             }
             finally
             {
-                _isChecking = false;
+                Interlocked.Exchange(ref _isChecking, 0);
             }
+        }
+
+        private void FireJobSafely(BackupJob job, BackupType backupType)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _runner.RunJobAsync(job, backupType).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "[Job '{JobName}'] Unhandled error in scheduled job execution", job?.Name);
+                }
+            });
         }
 
         public void Dispose()
         {
+            if (_disposed) return;
+            _disposed = true;
+            Stop();
             _timer?.Dispose();
         }
     }

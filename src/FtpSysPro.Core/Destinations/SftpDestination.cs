@@ -1,13 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FtpSysPro.Core.Models;
 using Renci.SshNet;
 using Renci.SshNet.Common;
-using Renci.SshNet.Sftp;
 
 namespace FtpSysPro.Core.Destinations
 {
@@ -16,8 +14,16 @@ namespace FtpSysPro.Core.Destinations
         private readonly DestinationConfig _config;
         private readonly string _plainPassword;
         private readonly string _plainKeyPassphrase;
-        private SftpClient _client;
         private readonly SemaphoreSlim _semaphore = new SemaphoreSlim(1, 1);
+        private readonly HashSet<string> _createdDirectories = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<IDisposable> _clientResources = new List<IDisposable>();
+        private SftpClient _client;
+        private int _disposed;
+
+        /// <summary>
+        /// Captures the server's SHA-256 host key fingerprint observed on last connect (for UI pinning).
+        /// </summary>
+        public string ObservedServerFingerprintSha256 { get; private set; } = string.Empty;
 
         public SftpDestination(DestinationConfig config, string plainPassword, string plainKeyPassphrase = null)
         {
@@ -26,78 +32,148 @@ namespace FtpSysPro.Core.Destinations
             _plainKeyPassphrase = plainKeyPassphrase ?? string.Empty;
         }
 
-        private async Task<SftpClient> GetClientAsync(CancellationToken cancellationToken)
+        private SftpClient CreateConfiguredClient(List<IDisposable> resourcesToTrack)
         {
-            await _semaphore.WaitAsync(cancellationToken);
+            var authMethods = new List<AuthenticationMethod>();
+
+            if (!string.IsNullOrEmpty(_plainPassword))
+            {
+                var passAuth = new PasswordAuthenticationMethod(_config.SftpUsername, _plainPassword);
+                authMethods.Add(passAuth);
+                resourcesToTrack.Add(passAuth);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_config.SftpPrivateKeyPath))
+            {
+                if (!File.Exists(_config.SftpPrivateKeyPath))
+                {
+                    throw new FileNotFoundException(
+                        $"Configured SFTP private key file not found: '{_config.SftpPrivateKeyPath}'.",
+                        _config.SftpPrivateKeyPath);
+                }
+
+                PrivateKeyFile keyFile = !string.IsNullOrEmpty(_plainKeyPassphrase)
+                    ? new PrivateKeyFile(_config.SftpPrivateKeyPath, _plainKeyPassphrase)
+                    : new PrivateKeyFile(_config.SftpPrivateKeyPath);
+
+                resourcesToTrack.Add(keyFile);
+                var keyAuth = new PrivateKeyAuthenticationMethod(_config.SftpUsername, keyFile);
+                authMethods.Add(keyAuth);
+                resourcesToTrack.Add(keyAuth);
+            }
+
+            if (authMethods.Count == 0)
+            {
+                throw new InvalidOperationException("No authentication method configured for SFTP (password or private key required).");
+            }
+
+            var connInfo = new ConnectionInfo(
+                _config.SftpHost,
+                _config.SftpPort,
+                _config.SftpUsername,
+                authMethods.ToArray())
+            {
+                Timeout = TimeSpan.FromSeconds(30)
+            };
+
+            var client = new SftpClient(connInfo)
+            {
+                KeepAliveInterval = TimeSpan.FromSeconds(30)
+            };
+
+            client.HostKeyReceived += (sender, e) =>
+            {
+                var sha256 = e.FingerPrintSHA256 ?? string.Empty;
+                var md5Hex = e.FingerPrint != null
+                    ? BitConverter.ToString(e.FingerPrint).Replace("-", ":").ToLowerInvariant()
+                    : string.Empty;
+
+                ObservedServerFingerprintSha256 = !string.IsNullOrEmpty(sha256) ? "SHA256:" + sha256 : md5Hex;
+
+                var expected = (_config.SftpTrustedFingerprint ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(expected))
+                {
+                    var normalizedExpected = expected.StartsWith("SHA256:", StringComparison.OrdinalIgnoreCase)
+                        ? expected.Substring("SHA256:".Length)
+                        : expected;
+
+                    bool shaMatch = !string.IsNullOrEmpty(sha256) &&
+                                    string.Equals(normalizedExpected, sha256, StringComparison.Ordinal);
+                    bool legacyMd5Match = !string.IsNullOrEmpty(md5Hex) &&
+                                          string.Equals(expected, md5Hex, StringComparison.OrdinalIgnoreCase);
+
+                    e.CanTrust = shaMatch || legacyMd5Match;
+                    if (!e.CanTrust)
+                    {
+                        Serilog.Log.Warning("[SftpDestination] Host key mismatch for {Host}:{Port}. Expected '{Expected}', received '{Received}'.",
+                            _config.SftpHost, _config.SftpPort, expected, ObservedServerFingerprintSha256);
+                    }
+                }
+                else
+                {
+                    // Pin automatically on first trust in-memory for this session and warn user to configure pinning
+                    e.CanTrust = true;
+                    if (!string.IsNullOrEmpty(ObservedServerFingerprintSha256))
+                    {
+                        _config.SftpTrustedFingerprint = ObservedServerFingerprintSha256;
+                        Serilog.Log.Warning("[SftpDestination] No trusted SFTP host key configured for {Host}:{Port}. Pinned '{Fingerprint}' for session (save job config to persist).",
+                            _config.SftpHost, _config.SftpPort, ObservedServerFingerprintSha256);
+                    }
+                }
+            };
+
+            return client;
+        }
+
+        private void DisposeClientResourcesLocked()
+        {
+            if (_client != null)
+            {
+                try { if (_client.IsConnected) _client.Disconnect(); } catch { }
+                try { _client.Dispose(); } catch { }
+                _client = null;
+            }
+
+            foreach (var r in _clientResources)
+            {
+                try { r.Dispose(); } catch { }
+            }
+            _clientResources.Clear();
+            _createdDirectories.Clear();
+        }
+
+        private async Task<SftpClient> EnsureConnectedLockedAsync(CancellationToken cancellationToken)
+        {
+            if (_client != null && _client.IsConnected)
+                return _client;
+
+            DisposeClientResourcesLocked();
+
+            var tempResources = new List<IDisposable>();
+            SftpClient client = null;
             try
             {
-                if (_client != null && _client.IsConnected)
-                    return _client;
-
-                _client?.Dispose();
-
-                ConnectionInfo connInfo;
-                var authMethods = new List<AuthenticationMethod>();
-
-                if (!string.IsNullOrEmpty(_plainPassword))
-                {
-                    authMethods.Add(new PasswordAuthenticationMethod(_config.SftpUsername, _plainPassword));
-                }
-
-                if (!string.IsNullOrEmpty(_config.SftpPrivateKeyPath) && File.Exists(_config.SftpPrivateKeyPath))
-                {
-                    PrivateKeyFile keyFile;
-                    if (!string.IsNullOrEmpty(_plainKeyPassphrase))
-                    {
-                        keyFile = new PrivateKeyFile(_config.SftpPrivateKeyPath, _plainKeyPassphrase);
-                    }
-                    else
-                    {
-                        keyFile = new PrivateKeyFile(_config.SftpPrivateKeyPath);
-                    }
-                    authMethods.Add(new PrivateKeyAuthenticationMethod(_config.SftpUsername, keyFile));
-                }
-
-                if (authMethods.Count == 0)
-                {
-                    throw new InvalidOperationException("No authentication method configured for SFTP");
-                }
-
-                connInfo = new ConnectionInfo(
-                    _config.SftpHost,
-                    _config.SftpPort,
-                    _config.SftpUsername,
-                    authMethods.ToArray())
-                {
-                    Timeout = TimeSpan.FromSeconds(30)
-                };
-
-                _client = new SftpClient(connInfo);
-
-                // Host key verification (pinning)
-                _client.HostKeyReceived += (sender, e) =>
-                {
-                    var fingerPrintHex = BitConverter.ToString(e.FingerPrint).Replace("-", ":").ToLowerInvariant();
-                    if (!string.IsNullOrEmpty(_config.SftpTrustedFingerprint))
-                    {
-                        if (string.Equals(_config.SftpTrustedFingerprint, fingerPrintHex, StringComparison.OrdinalIgnoreCase))
-                        {
-                            e.CanTrust = true;
-                        }
-                        else
-                        {
-                            e.CanTrust = false;
-                        }
-                    }
-                    else
-                    {
-                        // First time trust (TOFU: Trust On First Use)
-                        e.CanTrust = true;
-                    }
-                };
-
-                await Task.Run(() => _client.Connect(), cancellationToken);
+                client = CreateConfiguredClient(tempResources);
+                await client.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                _client = client;
+                _clientResources.AddRange(tempResources);
                 return _client;
+            }
+            catch
+            {
+                try { client?.Dispose(); } catch { }
+                foreach (var r in tempResources) { try { r.Dispose(); } catch { } }
+                throw;
+            }
+        }
+
+        private async Task ExecuteLockedAsync(Func<SftpClient, Task> action, CancellationToken cancellationToken)
+        {
+            await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var client = await EnsureConnectedLockedAsync(cancellationToken).ConfigureAwait(false);
+                await action(client).ConfigureAwait(false);
             }
             finally
             {
@@ -105,137 +181,201 @@ namespace FtpSysPro.Core.Destinations
             }
         }
 
-        private string ResolveRemotePath(string path)
+        private async Task<T> ExecuteLockedAsync<T>(Func<SftpClient, Task<T>> action, CancellationToken cancellationToken)
         {
-            var baseRemote = (_config.SftpRemotePath ?? "/").TrimEnd('/');
-            if (string.IsNullOrEmpty(baseRemote)) baseRemote = "";
+            await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var client = await EnsureConnectedLockedAsync(cancellationToken).ConfigureAwait(false);
+                return await action(client).ConfigureAwait(false);
+            }
+            finally
+            {
+                _semaphore.Release();
+            }
+        }
 
-            var clean = path.Replace('\\', '/').TrimStart('/');
+        internal string ResolveRemotePath(string path)
+        {
+            var baseRemote = (_config.SftpRemotePath ?? "/").Replace('\\', '/').TrimEnd('/');
+            if (string.IsNullOrEmpty(baseRemote) || baseRemote == "/") baseRemote = "";
+            else if (!baseRemote.StartsWith("/", StringComparison.Ordinal)) baseRemote = "/" + baseRemote;
+
+            var raw = (path ?? string.Empty).Replace('\\', '/');
+            var rawSegments = raw.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var seg in rawSegments)
+            {
+                if (seg == "..")
+                    throw new UnauthorizedAccessException($"Path traversal blocked in SFTP path '{path}'.");
+            }
+
+            // Prevent double-prefixing if path is already resolved under baseRemote (e.g. from ListAsync item.FullPath)
+            if (!string.IsNullOrEmpty(baseRemote) &&
+                (raw.Equals(baseRemote, StringComparison.Ordinal) ||
+                 raw.StartsWith(baseRemote + "/", StringComparison.Ordinal)))
+            {
+                return raw;
+            }
+
+            var clean = raw.TrimStart('/');
+            if (string.IsNullOrEmpty(clean))
+                return string.IsNullOrEmpty(baseRemote) ? "/" : baseRemote;
+
             return string.IsNullOrEmpty(baseRemote) ? "/" + clean : baseRemote + "/" + clean;
         }
 
-        public async Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
+        private void EnsureDirectoryResolvedLocked(SftpClient client, string resolvedDir, CancellationToken cancellationToken)
         {
-            var client = await GetClientAsync(cancellationToken);
-            return client.IsConnected;
-        }
+            if (string.IsNullOrEmpty(resolvedDir) || resolvedDir == "/")
+                return;
 
-        public async Task EnsureDirectoryAsync(string remotePath, CancellationToken cancellationToken = default)
-        {
-            var client = await GetClientAsync(cancellationToken);
-            var resolved = ResolveRemotePath(remotePath);
+            if (_createdDirectories.Contains(resolvedDir))
+                return;
 
-            await Task.Run(() =>
+            var segments = resolvedDir.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            var current = "";
+            foreach (var seg in segments)
             {
-                var segments = resolved.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-                var current = "";
-                foreach (var seg in segments)
+                cancellationToken.ThrowIfCancellationRequested();
+                current += "/" + seg;
+                if (_createdDirectories.Contains(current))
+                    continue;
+
+                if (!client.Exists(current))
                 {
-                    current += "/" + seg;
-                    if (!client.Exists(current))
+                    try
                     {
-                        try { client.CreateDirectory(current); } catch { }
+                        client.CreateDirectory(current);
+                    }
+                    catch (SftpPathNotFoundException)
+                    {
+                        throw;
+                    }
+                    catch (SftpPermissionDeniedException)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        if (!client.Exists(current))
+                            throw;
                     }
                 }
-            }, cancellationToken);
+                _createdDirectories.Add(current);
+            }
         }
 
-        public async Task UploadFileAsync(
+        public Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
+        {
+            return ExecuteLockedAsync(client => Task.FromResult(client.IsConnected), cancellationToken);
+        }
+
+        public Task EnsureDirectoryAsync(string remotePath, CancellationToken cancellationToken = default)
+        {
+            var resolved = ResolveRemotePath(remotePath);
+            return ExecuteLockedAsync(
+                client => Task.Run(() => EnsureDirectoryResolvedLocked(client, resolved, cancellationToken), cancellationToken),
+                cancellationToken);
+        }
+
+        public Task UploadFileAsync(
             string localFilePath,
             string remoteFilePath,
             IProgress<long> progress = null,
             CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
             var resolved = ResolveRemotePath(remoteFilePath);
             var parentDir = GetParentDirectory(resolved);
 
-            await EnsureDirectoryAsync(parentDir, cancellationToken);
-
-            await Task.Run(() =>
+            return ExecuteLockedAsync(client => Task.Run(() =>
             {
-                using (var fs = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                EnsureDirectoryResolvedLocked(client, parentDir, cancellationToken);
+
+                using (var src = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan))
+                using (var dest = client.OpenWrite(resolved))
                 {
-                    Action<ulong> p = null;
-                    if (progress != null)
-                    {
-                        p = transferred => progress.Report((long)transferred);
-                    }
-                    client.UploadFile(fs, resolved, true, p);
+                    CopyWithCancellationAndProgress(src, dest, progress, cancellationToken);
                 }
-            }, cancellationToken);
+            }, cancellationToken), cancellationToken);
         }
 
-        public async Task UploadStreamAsync(
+        public Task UploadStreamAsync(
             Stream sourceStream,
             string remoteFilePath,
             IProgress<long> progress = null,
             CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
             var resolved = ResolveRemotePath(remoteFilePath);
             var parentDir = GetParentDirectory(resolved);
 
-            await EnsureDirectoryAsync(parentDir, cancellationToken);
-
-            await Task.Run(() =>
+            return ExecuteLockedAsync(client => Task.Run(() =>
             {
-                Action<ulong> p = null;
-                if (progress != null)
+                EnsureDirectoryResolvedLocked(client, parentDir, cancellationToken);
+
+                using (var dest = client.OpenWrite(resolved))
                 {
-                    p = transferred => progress.Report((long)transferred);
+                    CopyWithCancellationAndProgress(sourceStream, dest, progress, cancellationToken);
                 }
-                client.UploadFile(sourceStream, resolved, true, p);
-            }, cancellationToken);
+            }, cancellationToken), cancellationToken);
         }
 
-        public async Task DownloadFileAsync(
+        public Task DownloadFileAsync(
             string remoteFilePath,
             string localFilePath,
             IProgress<long> progress = null,
             CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
             var resolved = ResolveRemotePath(remoteFilePath);
 
             var dir = Path.GetDirectoryName(localFilePath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
 
-            await Task.Run(() =>
+            return ExecuteLockedAsync(client => Task.Run(() =>
             {
-                using (var fs = new FileStream(localFilePath, FileMode.Create, FileAccess.Write, FileShare.None))
+                try
                 {
-                    Action<ulong> p = null;
-                    if (progress != null)
+                    using (var src = client.OpenRead(resolved))
+                    using (var dest = new FileStream(localFilePath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan))
                     {
-                        p = transferred => progress.Report((long)transferred);
+                        CopyWithCancellationAndProgress(src, dest, progress, cancellationToken);
                     }
-                    client.DownloadFile(resolved, fs, p);
                 }
-            }, cancellationToken);
+                catch
+                {
+                    try { if (File.Exists(localFilePath)) File.Delete(localFilePath); } catch { }
+                    throw;
+                }
+            }, cancellationToken), cancellationToken);
         }
 
         public async Task<Stream> OpenReadStreamAsync(string remoteFilePath, CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
             var resolved = ResolveRemotePath(remoteFilePath);
 
-            return await Task.Run<Stream>(() =>
+            // Stream directly from a dedicated SftpClient instead of buffering entire file into MemoryStream (prevents OOM > 2 GB)
+            var resources = new List<IDisposable>();
+            SftpClient dedicatedClient = null;
+            try
             {
-                var ms = new MemoryStream();
-                client.DownloadFile(resolved, ms);
-                ms.Position = 0;
-                return ms;
-            }, cancellationToken);
+                dedicatedClient = CreateConfiguredClient(resources);
+                await dedicatedClient.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                var sftpStream = dedicatedClient.OpenRead(resolved);
+                return new SftpManagedReadStream(dedicatedClient, resources, sftpStream);
+            }
+            catch
+            {
+                try { dedicatedClient?.Dispose(); } catch { }
+                foreach (var r in resources) { try { r.Dispose(); } catch { } }
+                throw;
+            }
         }
 
-        public async Task<List<RemoteFileInfo>> ListAsync(string remotePath, CancellationToken cancellationToken = default)
+        public Task<List<RemoteFileInfo>> ListAsync(string remotePath, CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
             var resolved = ResolveRemotePath(remotePath);
 
-            return await Task.Run(() =>
+            return ExecuteLockedAsync(client => Task.Run(() =>
             {
                 var list = new List<RemoteFileInfo>();
                 if (!client.Exists(resolved)) return list;
@@ -243,60 +383,68 @@ namespace FtpSysPro.Core.Destinations
                 var items = client.ListDirectory(resolved);
                 foreach (var item in items)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (item.Name == "." || item.Name == "..") continue;
 
                     list.Add(new RemoteFileInfo
                     {
                         FullPath = item.FullName,
                         Name = item.Name,
-                        IsDirectory = item.IsDirectory,
+                        IsDirectory = item.IsDirectory && !item.IsSymbolicLink,
                         SizeBytes = item.Length,
                         LastWriteTimeUtc = item.LastWriteTimeUtc
                     });
                 }
                 return list;
-            }, cancellationToken);
+            }, cancellationToken), cancellationToken);
         }
 
-        public async Task DeleteFileAsync(string remoteFilePath, CancellationToken cancellationToken = default)
+        public Task DeleteFileAsync(string remoteFilePath, CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
             var resolved = ResolveRemotePath(remoteFilePath);
-            await Task.Run(() =>
+            return ExecuteLockedAsync(client => Task.Run(() =>
             {
                 if (client.Exists(resolved))
                     client.DeleteFile(resolved);
-            }, cancellationToken);
+            }, cancellationToken), cancellationToken);
         }
 
-        public async Task DeleteDirectoryAsync(string remotePath, bool recursive, CancellationToken cancellationToken = default)
+        public Task DeleteDirectoryAsync(string remotePath, bool recursive, CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
             var resolved = ResolveRemotePath(remotePath);
 
-            await Task.Run(() =>
+            return ExecuteLockedAsync(client => Task.Run(() =>
             {
                 if (!client.Exists(resolved)) return;
                 if (recursive)
                 {
-                    DeleteDirectoryRecursive(client, resolved);
+                    DeleteDirectoryRecursive(client, resolved, cancellationToken);
                 }
                 else
                 {
                     client.DeleteDirectory(resolved);
                 }
-            }, cancellationToken);
+                _createdDirectories.Remove(resolved);
+            }, cancellationToken), cancellationToken);
         }
 
-        private static void DeleteDirectoryRecursive(SftpClient client, string path)
+        private static void DeleteDirectoryRecursive(SftpClient client, string path, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var items = client.ListDirectory(path);
             foreach (var item in items)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (item.Name == "." || item.Name == "..") continue;
-                if (item.IsDirectory)
+
+                // NEVER recurse into symbolic links — unlink only so external server folders cannot be wiped
+                if (item.IsSymbolicLink)
                 {
-                    DeleteDirectoryRecursive(client, item.FullName);
+                    client.DeleteFile(item.FullName);
+                }
+                else if (item.IsDirectory)
+                {
+                    DeleteDirectoryRecursive(client, item.FullName, cancellationToken);
                 }
                 else
                 {
@@ -306,30 +454,88 @@ namespace FtpSysPro.Core.Destinations
             client.DeleteDirectory(path);
         }
 
-        public async Task RenameAsync(string oldPath, string newPath, CancellationToken cancellationToken = default)
+        public Task RenameAsync(string oldPath, string newPath, CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
             var resolvedOld = ResolveRemotePath(oldPath);
             var resolvedNew = ResolveRemotePath(newPath);
 
-            await Task.Run(() =>
+            if (string.Equals(resolvedOld, resolvedNew, StringComparison.Ordinal))
+                return Task.CompletedTask;
+
+            return ExecuteLockedAsync(client => Task.Run(() =>
             {
+                var parentDir = GetParentDirectory(resolvedNew);
+                EnsureDirectoryResolvedLocked(client, parentDir, cancellationToken);
+
                 if (client.Exists(resolvedNew))
                     client.DeleteFile(resolvedNew);
+
                 client.RenameFile(resolvedOld, resolvedNew);
-            }, cancellationToken);
+            }, cancellationToken), cancellationToken);
         }
 
-        public async Task<bool> FileExistsAsync(string remoteFilePath, CancellationToken cancellationToken = default)
+        public Task<bool> FileExistsAsync(string remoteFilePath, CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
-            return await Task.Run(() => client.Exists(ResolveRemotePath(remoteFilePath)), cancellationToken);
+            var resolved = ResolveRemotePath(remoteFilePath);
+            return ExecuteLockedAsync(client => Task.Run(() =>
+            {
+                try
+                {
+                    var attrs = client.GetAttributes(resolved);
+                    return attrs != null && !attrs.IsDirectory;
+                }
+                catch (SftpPathNotFoundException)
+                {
+                    return false;
+                }
+            }, cancellationToken), cancellationToken);
         }
 
-        public async Task<bool> DirectoryExistsAsync(string remotePath, CancellationToken cancellationToken = default)
+        public Task<bool> DirectoryExistsAsync(string remotePath, CancellationToken cancellationToken = default)
         {
-            var client = await GetClientAsync(cancellationToken);
-            return await Task.Run(() => client.Exists(ResolveRemotePath(remotePath)), cancellationToken);
+            var resolved = ResolveRemotePath(remotePath);
+            return ExecuteLockedAsync(client => Task.Run(() =>
+            {
+                try
+                {
+                    var attrs = client.GetAttributes(resolved);
+                    return attrs != null && attrs.IsDirectory;
+                }
+                catch (SftpPathNotFoundException)
+                {
+                    return false;
+                }
+            }, cancellationToken), cancellationToken);
+        }
+
+        private static void CopyWithCancellationAndProgress(
+            Stream source,
+            Stream destination,
+            IProgress<long> progress,
+            CancellationToken cancellationToken)
+        {
+            byte[] buffer = new byte[65536];
+            long total = 0;
+            long lastReported = 0;
+            int read;
+
+            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                destination.Write(buffer, 0, read);
+                total += read;
+
+                if (progress != null && total - lastReported >= 512 * 1024)
+                {
+                    lastReported = total;
+                    progress.Report(total);
+                }
+            }
+
+            if (progress != null && total != lastReported)
+            {
+                progress.Report(total);
+            }
         }
 
         private static string GetParentDirectory(string path)
@@ -341,16 +547,51 @@ namespace FtpSysPro.Core.Destinations
 
         public void Dispose()
         {
-            try
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            DisposeClientResourcesLocked();
+            _semaphore.Dispose();
+        }
+
+        private sealed class SftpManagedReadStream : Stream
+        {
+            private readonly SftpClient _client;
+            private readonly List<IDisposable> _resources;
+            private readonly Stream _inner;
+            private int _disposed;
+
+            public SftpManagedReadStream(SftpClient client, List<IDisposable> resources, Stream inner)
             {
-                if (_client != null)
-                {
-                    if (_client.IsConnected) _client.Disconnect();
-                    _client.Dispose();
-                }
+                _client = client;
+                _resources = resources;
+                _inner = inner;
             }
-            catch { }
-            _semaphore?.Dispose();
+
+            public override bool CanRead => _inner.CanRead;
+            public override bool CanSeek => _inner.CanSeek;
+            public override bool CanWrite => false;
+            public override long Length => _inner.Length;
+            public override long Position { get => _inner.Position; set => _inner.Position = value; }
+            public override void Flush() => _inner.Flush();
+            public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+                _inner.ReadAsync(buffer, offset, count, cancellationToken);
+            public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0 && disposing)
+                {
+                    try { _inner.Dispose(); } catch { }
+                    try { if (_client.IsConnected) _client.Disconnect(); } catch { }
+                    try { _client.Dispose(); } catch { }
+                    foreach (var r in _resources) { try { r.Dispose(); } catch { } }
+                }
+                base.Dispose(disposing);
+            }
         }
     }
 }

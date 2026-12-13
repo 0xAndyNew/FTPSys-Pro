@@ -46,6 +46,10 @@ namespace FtpSysPro.Manager.UI
         private long _lastLoadedLength;
         private DateTime _lastLoadedTime;
         private bool _isLoading;
+        private bool _hasAppliedInitialSelection;
+        private bool _suppressSelectionChange;
+        private bool _isSearchPlaceholderActive = true;
+        private int _loadGeneration;
 
         private class LogFileItem
         {
@@ -53,6 +57,7 @@ namespace FtpSysPro.Manager.UI
             public string FileName { get; set; }
             public long Length { get; set; }
             public DateTime LastWriteTime { get; set; }
+            public bool IsAutoRefreshTarget { get; set; }
 
             public override string ToString()
             {
@@ -80,7 +85,14 @@ namespace FtpSysPro.Manager.UI
 
             InitializeComponents();
             LoadJobFilterItems();
-            PopulateLogFileList();
+
+            // Defer initial file scan & async load until Shown so dialog opens immediately without blocking UI
+            Shown += async (s, e) =>
+            {
+                PopulateLogFileList();
+                await LoadCurrentLogAsync(appendOnly: false);
+                timerAutoRefresh?.Start();
+            };
         }
 
         private void InitializeComponents()
@@ -122,6 +134,7 @@ namespace FtpSysPro.Manager.UI
             };
             cboLogFiles.SelectedIndexChanged += (s, e) =>
             {
+                if (_suppressSelectionChange) return;
                 if (cboLogFiles.SelectedItem is LogFileItem item)
                 {
                     _activeFilePath = item.FullPath;
@@ -203,8 +216,9 @@ namespace FtpSysPro.Manager.UI
             };
             txtSearch.GotFocus += (s, e) =>
             {
-                if (txtSearch.Text == Strings.SearchKeywords)
+                if (_isSearchPlaceholderActive)
                 {
+                    _isSearchPlaceholderActive = false;
                     txtSearch.Text = "";
                     txtSearch.ForeColor = Color.Black;
                 }
@@ -213,14 +227,14 @@ namespace FtpSysPro.Manager.UI
             {
                 if (string.IsNullOrWhiteSpace(txtSearch.Text))
                 {
+                    _isSearchPlaceholderActive = true;
                     txtSearch.Text = Strings.SearchKeywords;
                     txtSearch.ForeColor = Color.Gray;
                 }
             };
             txtSearch.TextChanged += (s, e) =>
             {
-                if (_isLoading) return;
-                if (txtSearch.Text == Strings.SearchKeywords) return;
+                if (_isLoading || _isSearchPlaceholderActive) return;
                 _searchTimer.Stop();
                 _searchTimer.Start();
             };
@@ -243,11 +257,11 @@ namespace FtpSysPro.Manager.UI
                 Size = new Size(90, 28),
                 FlatStyle = FlatStyle.System
             };
-            btnRefresh.Click += (s, e) =>
+            btnRefresh.Click += async (s, e) =>
             {
                 PopulateLogFileList();
                 _lastLoadedLength = 0;
-                LoadCurrentLog(appendOnly: false);
+                await LoadCurrentLogAsync(appendOnly: false);
             };
 
             btnOpenInNotepad = new Button
@@ -275,7 +289,12 @@ namespace FtpSysPro.Manager.UI
                 Size = new Size(100, 28),
                 FlatStyle = FlatStyle.System
             };
-            btnClear.Click += (s, e) => txtLog.Clear();
+            btnClear.Click += (s, e) =>
+            {
+                txtLog.Clear();
+                lblMatchCount.Text = Strings.IsVi ? "0 dòng hiển thị" : "0 lines shown";
+                lblStatusLines.Text = Strings.IsVi ? "Dòng hiển thị: 0" : "Lines: 0";
+            };
 
             chkAutoRefresh = new CheckBox
             {
@@ -361,35 +380,42 @@ namespace FtpSysPro.Manager.UI
 
             // Debounce timer for search input (350 ms)
             _searchTimer = new Timer { Interval = 350 };
-            _searchTimer.Tick += (s, e) =>
+            _searchTimer.Tick += async (s, e) =>
             {
                 _searchTimer.Stop();
                 _lastLoadedLength = 0;
-                LoadCurrentLog(appendOnly: false);
+                await LoadCurrentLogAsync(appendOnly: false);
             };
 
-            // Auto-refresh timer (every 3 seconds)
+            // Auto-refresh timer (every 3 seconds) - started in Shown event
             timerAutoRefresh = new Timer { Interval = 3000 };
-            timerAutoRefresh.Tick += (s, e) =>
+            timerAutoRefresh.Tick += async (s, e) =>
             {
                 if (chkAutoRefresh.Checked && !string.IsNullOrEmpty(_activeFilePath))
                 {
-                    // Only auto-poll if active file is the latest one
-                    if (cboLogFiles.SelectedIndex == 0)
+                    var selected = cboLogFiles.SelectedItem as LogFileItem;
+                    if (selected != null && selected.IsAutoRefreshTarget)
                     {
-                        LoadCurrentLog(appendOnly: true);
+                        await LoadCurrentLogAsync(appendOnly: true);
                     }
                 }
             };
-            timerAutoRefresh.Start();
+        }
 
-            FormClosing += (s, e) =>
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
             {
-                _searchTimer?.Stop();
-                _searchTimer?.Dispose();
-                timerAutoRefresh?.Stop();
-                timerAutoRefresh?.Dispose();
-            };
+                try
+                {
+                    _searchTimer?.Stop();
+                    _searchTimer?.Dispose();
+                    timerAutoRefresh?.Stop();
+                    timerAutoRefresh?.Dispose();
+                }
+                catch { }
+            }
+            base.Dispose(disposing);
         }
 
         private void LoadJobFilterItems()
@@ -447,43 +473,58 @@ namespace FtpSysPro.Manager.UI
                 }
 
                 var currentSelection = (cboLogFiles.SelectedItem as LogFileItem)?.FullPath;
+                var latestServiceLogPath = files.FirstOrDefault(f => !f.Name.Equals("restore.log", StringComparison.OrdinalIgnoreCase))?.FullName;
 
-                cboLogFiles.Items.Clear();
-                if (files.Count == 0)
+                _suppressSelectionChange = true;
+                try
                 {
-                    lblStatusFile.Text = Strings.NoLogsFound;
-                    txtLog.Clear();
-                    AppendColorText(Strings.NoLogsFound + Environment.NewLine, Color.DarkGray);
-                    return;
-                }
+                    cboLogFiles.Items.Clear();
+                    if (files.Count == 0)
+                    {
+                        _activeFilePath = null;
+                        lblStatusFile.Text = Strings.NoLogsFound;
+                        txtLog.Clear();
+                        txtLog.AppendText(Strings.NoLogsFound + Environment.NewLine);
+                        return;
+                    }
 
-                int selectIdx = 0;
-                for (int i = 0; i < files.Count; i++)
+                    int selectIdx = 0;
+                    for (int i = 0; i < files.Count; i++)
+                    {
+                        var f = files[i];
+                        var isRestoreLog = f.Name.Equals("restore.log", StringComparison.OrdinalIgnoreCase);
+                        var isLatestService = string.Equals(f.FullName, latestServiceLogPath, StringComparison.OrdinalIgnoreCase);
+                        var item = new LogFileItem
+                        {
+                            FullPath = f.FullName,
+                            FileName = isRestoreLog
+                                ? "restore.log (" + Strings.RestoreLogFileName + ")"
+                                : f.Name,
+                            Length = f.Length,
+                            LastWriteTime = f.LastWriteTime,
+                            IsAutoRefreshTarget = isRestoreLog || isLatestService
+                        };
+                        cboLogFiles.Items.Add(item);
+
+                        if (!_hasAppliedInitialSelection && !string.IsNullOrEmpty(_initialLogFile) &&
+                            f.Name.IndexOf(_initialLogFile, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            selectIdx = i;
+                        }
+                        else if (currentSelection != null && string.Equals(f.FullName, currentSelection, StringComparison.OrdinalIgnoreCase))
+                        {
+                            selectIdx = i;
+                        }
+                    }
+
+                    _hasAppliedInitialSelection = true;
+                    cboLogFiles.SelectedIndex = selectIdx;
+                    _activeFilePath = (cboLogFiles.SelectedItem as LogFileItem)?.FullPath;
+                }
+                finally
                 {
-                    var f = files[i];
-                    var isRestoreLog = f.Name.Equals("restore.log", StringComparison.OrdinalIgnoreCase);
-                    var item = new LogFileItem
-                    {
-                        FullPath = f.FullName,
-                        FileName = isRestoreLog
-                            ? "restore.log (" + Strings.RestoreLogFileName + ")"
-                            : f.Name,
-                        Length = f.Length,
-                        LastWriteTime = f.LastWriteTime
-                    };
-                    cboLogFiles.Items.Add(item);
-
-                    if (!string.IsNullOrEmpty(_initialLogFile) && f.Name.IndexOf(_initialLogFile, StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        selectIdx = i;
-                    }
-                    else if (currentSelection != null && string.Equals(f.FullName, currentSelection, StringComparison.OrdinalIgnoreCase))
-                    {
-                        selectIdx = i;
-                    }
+                    _suppressSelectionChange = false;
                 }
-
-                cboLogFiles.SelectedIndex = selectIdx;
             }
             catch (Exception ex)
             {
@@ -493,162 +534,176 @@ namespace FtpSysPro.Manager.UI
 
         private void LoadCurrentLog(bool appendOnly)
         {
-            if (_isLoading) return;
+            _ = LoadCurrentLogAsync(appendOnly);
+        }
+
+        private async System.Threading.Tasks.Task LoadCurrentLogAsync(bool appendOnly)
+        {
+            if (_isLoading || IsDisposed || Disposing) return;
             if (string.IsNullOrEmpty(_activeFilePath) || !File.Exists(_activeFilePath))
                 return;
 
             _isLoading = true;
+            int myGeneration = ++_loadGeneration;
+
+            string activePath = _activeFilePath;
+            var selectedJobItem = cboJobFilter.SelectedItem as JobFilterItem;
+            string filterJobName = selectedJobItem?.JobName;
+            string filterJobId = selectedJobItem?.JobId;
+            bool filterByJob = !string.IsNullOrEmpty(filterJobId);
+
+            int levelIndex = cboLevel.SelectedIndex;
+            string searchKeyword = (_isSearchPlaceholderActive || txtSearch.Text == Strings.SearchKeywords)
+                ? ""
+                : (txtSearch.Text ?? "").Trim();
+            long prevLength = _lastLoadedLength;
+            bool isVi = Strings.IsVi;
+
             try
             {
-                var fi = new FileInfo(_activeFilePath);
-                if (appendOnly && fi.Length == _lastLoadedLength)
+                var readResult = await System.Threading.Tasks.Task.Run(() =>
                 {
-                    return;
-                }
+                    long currentLen = new FileInfo(activePath).Length;
+                    if (appendOnly && currentLen == prevLength)
+                        return (Changed: false, Rtf: (string)null, DisplayedCount: 0, FileLength: currentLen);
 
-                var selectedJobItem = cboJobFilter.SelectedItem as JobFilterItem;
-                string filterJobName = selectedJobItem?.JobName;
-                string filterJobId = selectedJobItem?.JobId;
-                bool filterByJob = !string.IsNullOrEmpty(filterJobId);
+                    var tailQueue = new Queue<(int LineNo, string Line)>(Math.Min(RtfLogRenderer.MaxDisplayedLines, 1024));
+                    int matchedCount = 0;
+                    bool truncated = false;
+                    long finalPos = 0;
 
-                int levelIndex = cboLevel.SelectedIndex;
-                string searchKeyword = txtSearch.Text;
-                if (searchKeyword == Strings.SearchKeywords) searchKeyword = "";
-
-                if (!appendOnly)
-                {
-                    txtLog.SuspendLayout();
-                    txtLog.Clear();
-                    _lastLoadedLength = 0;
-                }
-
-                int matchingLines = 0;
-                int totalLines = 0;
-
-                using (var fs = new FileStream(_activeFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                {
-                    long totalFileBytes = fs.Length;
-
-                    if (appendOnly && _lastLoadedLength > 0 && totalFileBytes > _lastLoadedLength)
+                    using (var fs = new FileStream(activePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     {
-                        fs.Seek(_lastLoadedLength, SeekOrigin.Begin);
-                    }
-                    else if (!appendOnly)
-                    {
-                        // If file is larger than 2MB and no filter, load the last 512KB for smooth UI responsiveness
-                        if (totalFileBytes > 2 * 1024 * 1024 && !filterByJob && levelIndex == 0 && string.IsNullOrEmpty(searchKeyword))
+                        if (fs.Length > RtfLogRenderer.MaxTailReadBytes)
                         {
-                            fs.Seek(-524288, SeekOrigin.End);
-                            // Read past the partial first line
-                            while (fs.Position < totalFileBytes)
+                            fs.Seek(-RtfLogRenderer.MaxTailReadBytes, SeekOrigin.End);
+                            truncated = true;
+                            int b;
+                            while ((b = fs.ReadByte()) != -1 && b != '\n') { }
+                        }
+
+                        using (var reader = new StreamReader(fs, Encoding.UTF8, true, 8192, leaveOpen: true))
+                        {
+                            bool lastJobMatched = false;
+                            bool lastLevelMatched = true;
+                            bool lastSearchMatched = false;
+                            string line;
+
+                            while ((line = reader.ReadLine()) != null)
                             {
-                                int b = fs.ReadByte();
-                                if (b == '\n') break;
+                                bool isLogHeader = LogFilterHelper.IsLogEntryHeader(line);
+                                bool isMatch = true;
+
+                                if (filterByJob)
+                                {
+                                    if (isLogHeader)
+                                    {
+                                        isMatch = LogFilterHelper.LineMatchesJob(line, filterJobName, filterJobId);
+                                        lastJobMatched = isMatch;
+                                    }
+                                    else
+                                    {
+                                        isMatch = lastJobMatched;
+                                    }
+                                }
+
+                                if (isMatch && levelIndex > 0)
+                                {
+                                    if (isLogHeader)
+                                    {
+                                        lastLevelMatched = LogFilterHelper.LineMatchesLevel(line, levelIndex);
+                                        isMatch = lastLevelMatched;
+                                    }
+                                    else
+                                    {
+                                        isMatch = lastLevelMatched;
+                                    }
+                                }
+
+                                if (isMatch && !string.IsNullOrWhiteSpace(searchKeyword))
+                                {
+                                    if (line.IndexOf(searchKeyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        lastSearchMatched = true;
+                                    }
+                                    else if (isLogHeader || !lastSearchMatched)
+                                    {
+                                        isMatch = false;
+                                        lastSearchMatched = false;
+                                    }
+                                }
+
+                                if (isMatch)
+                                {
+                                    matchedCount++;
+                                    if (tailQueue.Count >= RtfLogRenderer.MaxDisplayedLines)
+                                    {
+                                        tailQueue.Dequeue();
+                                        truncated = true;
+                                    }
+                                    tailQueue.Enqueue((matchedCount, line));
+                                }
                             }
                         }
+
+                        finalPos = fs.Position;
                     }
 
-                    // leaveOpen: true ensures reader.Dispose() does NOT close the underlying FileStream fs!
-                    using (var reader = new StreamReader(fs, Encoding.UTF8, true, 4096, leaveOpen: true))
-                    {
-                        bool lastJobMatched = false;
-                        bool lastLevelMatched = true;
-                        bool lastSearchMatched = false;
-                        string line;
+                    var list = tailQueue.ToList();
+                    string rtf = list.Count > 0
+                        ? RtfLogRenderer.BuildRtf(list, null, searchKeyword, truncated, isVi)
+                        : null;
 
-                        while ((line = reader.ReadLine()) != null)
-                        {
-                            totalLines++;
-                            bool isLogHeader = LogFilterHelper.IsLogEntryHeader(line);
+                    return (Changed: true, Rtf: rtf, DisplayedCount: list.Count, FileLength: finalPos);
+                });
 
-                            bool isMatch = true;
-                            if (filterByJob)
-                            {
-                                if (isLogHeader)
-                                {
-                                    isMatch = LogFilterHelper.LineMatchesJob(line, filterJobName, filterJobId);
-                                    lastJobMatched = isMatch;
-                                }
-                                else
-                                {
-                                    // Continuation line (e.g. exception stack trace) inherits previous job match
-                                    isMatch = lastJobMatched;
-                                }
-                            }
+                if (IsDisposed || Disposing || myGeneration != _loadGeneration) return;
+                if (!readResult.Changed) return;
 
-                            if (isMatch && levelIndex > 0)
-                            {
-                                if (isLogHeader)
-                                {
-                                    bool levelMatch = LogFilterHelper.LineMatchesLevel(line, levelIndex);
-                                    lastLevelMatched = levelMatch;
-                                    isMatch = levelMatch;
-                                }
-                                else
-                                {
-                                    // Stack trace / continuation lines inherit level match
-                                    isMatch = lastLevelMatched;
-                                }
-                            }
-
-                            if (isMatch && !string.IsNullOrWhiteSpace(searchKeyword))
-                            {
-                                if (line.IndexOf(searchKeyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                                {
-                                    lastSearchMatched = true;
-                                }
-                                else if (isLogHeader || !lastSearchMatched)
-                                {
-                                    isMatch = false;
-                                    lastSearchMatched = false;
-                                }
-                            }
-
-                            if (isMatch)
-                            {
-                                matchingLines++;
-                                Color color = DetermineLineColor(line);
-                                AppendColorText($"{matchingLines,4} ", Color.FromArgb(128, 128, 128));
-                                AppendColorText("| ", Color.FromArgb(203, 213, 225));
-                                AppendColorText(line + Environment.NewLine, color);
-                            }
-                        }
-                    }
-
-                    _lastLoadedLength = totalFileBytes;
-                    _lastLoadedTime = DateTime.Now;
-                }
-
-                if (!appendOnly && matchingLines == 0)
+                RtfLogRenderer.SetRedraw(txtLog, false);
+                try
                 {
-                    if (filterByJob || levelIndex > 0 || !string.IsNullOrWhiteSpace(searchKeyword))
+                    if (readResult.Rtf != null)
                     {
-                        AppendColorText((Strings.IsVi ? "(Không có dòng nhật ký vận hành nào phù hợp với bộ lọc đã chọn)" : "(No log entries match the selected filter)") + Environment.NewLine, Color.FromArgb(87, 96, 106));
+                        txtLog.Rtf = readResult.Rtf;
+                    }
+                    else
+                    {
+                        txtLog.Clear();
+                        txtLog.AppendText((Strings.IsVi
+                            ? "(Không có dòng nhật ký vận hành nào phù hợp với bộ lọc đã chọn)"
+                            : "(No log entries match the selected filter)") + Environment.NewLine);
+                    }
+
+                    if (chkAutoScroll.Checked && readResult.DisplayedCount > 0)
+                    {
+                        txtLog.SelectionStart = txtLog.TextLength;
+                        txtLog.ScrollToCaret();
                     }
                 }
-
-                if (chkAutoScroll.Checked && matchingLines > 0)
+                finally
                 {
-                    txtLog.SelectionStart = txtLog.TextLength;
-                    txtLog.ScrollToCaret();
+                    RtfLogRenderer.SetRedraw(txtLog, true);
                 }
 
-                lblMatchCount.Text = Strings.IsVi ? $"{matchingLines:N0} dòng hiển thị" : $"{matchingLines:N0} lines shown";
-                lblStatusFile.Text = (Strings.IsVi ? "Tệp nhật ký: " : "Log file: ") + Path.GetFileName(_activeFilePath);
-                lblStatusLines.Text = (Strings.IsVi ? "Dòng hiển thị: " : "Lines: ") + $"{matchingLines:N0}";
-                lblStatusSize.Text = (Strings.IsVi ? "Dung lượng: " : "Size: ") + FormatBytes(fi.Length);
+                _lastLoadedLength = readResult.FileLength;
+                _lastLoadedTime = DateTime.Now;
+
+                lblMatchCount.Text = Strings.IsVi ? $"{readResult.DisplayedCount:N0} dòng hiển thị" : $"{readResult.DisplayedCount:N0} lines shown";
+                lblStatusFile.Text = (Strings.IsVi ? "Tệp nhật ký: " : "Log file: ") + Path.GetFileName(activePath);
+                lblStatusLines.Text = (Strings.IsVi ? "Dòng hiển thị: " : "Lines: ") + $"{readResult.DisplayedCount:N0}";
+                lblStatusSize.Text = (Strings.IsVi ? "Dung lượng: " : "Size: ") + FormatBytes(readResult.FileLength);
                 lblStatusUpdated.Text = (Strings.IsVi ? "Cập nhật: " : "Updated: ") + $"{_lastLoadedTime:HH:mm:ss}";
             }
             catch (Exception ex)
             {
-                lblStatusFile.Text = (Strings.IsVi ? "Lỗi khi đọc tệp nhật ký: " : "Error reading log file: ") + ex.Message;
+                if (!IsDisposed && !Disposing)
+                {
+                    lblStatusFile.Text = (Strings.IsVi ? "Lỗi khi đọc tệp nhật ký: " : "Error reading log file: ") + ex.Message;
+                }
             }
             finally
             {
-                if (!appendOnly)
-                {
-                    txtLog.ResumeLayout();
-                }
                 _isLoading = false;
             }
         }

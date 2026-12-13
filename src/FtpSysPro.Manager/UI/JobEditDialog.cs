@@ -63,6 +63,26 @@ namespace FtpSysPro.Manager.UI
         private Timer _debounceTimer;
         private long _lastCalculatedSize = 0;
         private int _lastCalculatedFiles = 0;
+        private bool _sourceScanCompleted;
+        private bool _isLoading;
+
+        // Track original protected credentials so DPAPI failures / unedited fields never wipe passwords
+        private readonly string _origUncPassProtected;
+        private readonly string _origFtpPassProtected;
+        private readonly string _origSftpPassProtected;
+        private readonly string _origSftpKeyPassProtected;
+        private readonly string _origZipPassProtected;
+        private bool _uncPassModified;
+        private bool _ftpPassModified;
+        private bool _sftpPassModified;
+        private bool _sftpKeyPassModified;
+        private bool _zipPassModified;
+
+        // Cached fonts to avoid GDI handle leaks on step switching
+        private Font _uiFont;
+        private Font _stepBoldFont;
+        private Font _stepRegularFont;
+        private Font _finishBoldFont;
 
         // Destination
         private ComboBox cboDestType;
@@ -128,13 +148,29 @@ namespace FtpSysPro.Manager.UI
 
         public JobEditDialog(BackupJob job, bool isNew = false)
         {
-            _job = job != null ? job.Clone() : new BackupJob();
-            if (!isNew && job != null)
+            if (job == null)
             {
-                _job.Id = job.Id;
-                _job.Name = job.Name;
+                _job = new BackupJob();
             }
+            else if (isNew)
+            {
+                _job = job.DeepCopyForEdit();
+            }
+            else
+            {
+                // Preserve LastRunUtc, LastStatus, LastMessage, NextRunUtc, SourceSizeBytes when editing an existing job
+                _job = job.DeepCopyForEdit();
+            }
+
             _isNew = isNew;
+            _lastCalculatedSize = _job.SourceSizeBytes;
+            _lastCalculatedFiles = _job.SourceFileCount;
+
+            _origUncPassProtected = _job.Destination?.UncPasswordProtected ?? string.Empty;
+            _origFtpPassProtected = _job.Destination?.FtpPasswordProtected ?? string.Empty;
+            _origSftpPassProtected = _job.Destination?.SftpPasswordProtected ?? string.Empty;
+            _origSftpKeyPassProtected = _job.Destination?.SftpPrivateKeyPassphraseProtected ?? string.Empty;
+            _origZipPassProtected = _job.Compression?.PasswordProtected ?? string.Empty;
 
             InitializeComponents();
             LoadData();
@@ -142,6 +178,11 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponents()
         {
+            _uiFont = new Font("Segoe UI", 9F);
+            _stepBoldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
+            _stepRegularFont = new Font("Segoe UI", 8.5F, FontStyle.Regular);
+            _finishBoldFont = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+
             Text = _isNew ? (Strings.AppName + " - " + Strings.Add) : (Strings.AppName + " - " + Strings.Edit);
             Size = new Size(760, 650);
             MinimumSize = new Size(760, 650);
@@ -149,7 +190,7 @@ namespace FtpSysPro.Manager.UI
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            Font = new Font("Segoe UI", 9F);
+            Font = _uiFont;
 
             // Stepper top banner
             pnlStepHeader = new Panel
@@ -386,6 +427,53 @@ namespace FtpSysPro.Manager.UI
                         }
                         return false;
                     }
+
+                    // Validate canonical local/UNC destination path and prevent infinite self-backup recursion
+                    var rawDest = NormalizeLocalOrDrivePath(txtLocalPath.Text);
+                    string canonicalDest;
+                    try
+                    {
+                        canonicalDest = Path.GetFullPath(rawDest);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (showWarning)
+                        {
+                            MessageBox.Show(this,
+                                (Strings.IsVi ? "Đường dẫn kho lưu trữ đích không hợp lệ: " : "Destination path is invalid: ") + ex.Message,
+                                Strings.IsVi ? "Đường dẫn không hợp lệ" : "Invalid Path",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            txtLocalPath.Focus();
+                        }
+                        return false;
+                    }
+
+                    foreach (ListViewItem srcItem in lvSources.Items)
+                    {
+                        try
+                        {
+                            var canonicalSrc = Path.GetFullPath(NormalizeLocalOrDrivePath(srcItem.Text));
+                            var srcWithSep = EnsureTrailingSeparator(canonicalSrc);
+                            var destWithSep = EnsureTrailingSeparator(canonicalDest);
+
+                            if (string.Equals(canonicalDest.TrimEnd('\\'), canonicalSrc.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ||
+                                destWithSep.StartsWith(srcWithSep, StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (showWarning)
+                                {
+                                    MessageBox.Show(this,
+                                        Strings.IsVi
+                                            ? $"NGUY HIỂM: Thư mục đích '{canonicalDest}' trùng hoặc nằm bên trong thư mục nguồn '{canonicalSrc}'.\n\nCấu hình này sẽ gây sao lưu đệ quy vô hạn và làm đầy ổ đĩa. Vui lòng chọn thư mục đích khác!"
+                                            : $"DANGEROUS: Destination path '{canonicalDest}' equals or is inside source directory '{canonicalSrc}'.\n\nThis would cause infinite recursive backups until the disk is full. Please choose a different destination!",
+                                        Strings.IsVi ? "Cảnh báo đệ quy sao lưu" : "Recursive Backup Blocked",
+                                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                                    txtLocalPath.Focus();
+                                }
+                                return false;
+                            }
+                        }
+                        catch { }
+                    }
                 }
                 else if (cboDestType.SelectedIndex == 1)
                 {
@@ -416,9 +504,128 @@ namespace FtpSysPro.Manager.UI
                         }
                         return false;
                     }
+
+                    if (string.IsNullOrWhiteSpace(txtSftpUser.Text))
+                    {
+                        if (showWarning)
+                        {
+                            MessageBox.Show(this,
+                                Strings.IsVi ? "Vui lòng nhập tên đăng nhập SFTP." : "Please enter the SFTP username.",
+                                Strings.IsVi ? "Thiếu thông tin" : "Missing Information",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            txtSftpUser.Focus();
+                        }
+                        return false;
+                    }
+
+                    bool hasPassword = !string.IsNullOrEmpty(txtSftpPass.Text) || (!_sftpPassModified && !string.IsNullOrEmpty(_origSftpPassProtected));
+                    bool hasKey = !string.IsNullOrWhiteSpace(txtSftpKeyPath.Text);
+                    if (!hasPassword && !hasKey)
+                    {
+                        if (showWarning)
+                        {
+                            MessageBox.Show(this,
+                                Strings.IsVi ? "Vui lòng nhập mật khẩu hoặc chọn tệp Private Key cho SFTP." : "Please specify either a password or a Private Key file for SFTP.",
+                                Strings.IsVi ? "Thiếu thông tin xác thực" : "Missing Credentials",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            txtSftpPass.Focus();
+                        }
+                        return false;
+                    }
+
+                    if (hasKey && !File.Exists(txtSftpKeyPath.Text.Trim()))
+                    {
+                        if (showWarning)
+                        {
+                            MessageBox.Show(this,
+                                Strings.IsVi ? "Tệp SFTP Private Key không tồn tại: " + txtSftpKeyPath.Text.Trim() : "SFTP Private Key file does not exist: " + txtSftpKeyPath.Text.Trim(),
+                                Strings.IsVi ? "Tệp không tồn tại" : "File Not Found",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            txtSftpKeyPath.Focus();
+                        }
+                        return false;
+                    }
+                }
+            }
+            else if (stepIndex == 3)
+            {
+                if (chkCompressionEnabled.Checked && chkEncryptZip.Checked)
+                {
+                    bool hasZipPass = !string.IsNullOrEmpty(txtZipPassword.Text) || (!_zipPassModified && !string.IsNullOrEmpty(_origZipPassProtected));
+                    if (!hasZipPass)
+                    {
+                        if (showWarning)
+                        {
+                            MessageBox.Show(this,
+                                Strings.IsVi ? "Vui lòng nhập mật khẩu mã hóa AES-256 cho tệp nén ZIP." : "Please enter an AES-256 encryption password for the ZIP archive.",
+                                Strings.IsVi ? "Thiếu mật khẩu mã hóa" : "Missing Encryption Password",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            txtZipPassword.Focus();
+                        }
+                        return false;
+                    }
+                }
+            }
+            else if (stepIndex == 6)
+            {
+                if (chkNotificationEnabled.Checked)
+                {
+                    var recipients = txtNotificationRecipients.Text
+                        .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Select(r => r.Trim())
+                        .Where(r => !string.IsNullOrEmpty(r))
+                        .ToList();
+
+                    if (recipients.Count == 0)
+                    {
+                        if (showWarning)
+                        {
+                            MessageBox.Show(this,
+                                Strings.IsVi ? "Vui lòng nhập ít nhất một địa chỉ email người nhận khi bật cảnh báo Email." : "Please enter at least one recipient email address when Email Alerts are enabled.",
+                                Strings.IsVi ? "Thiếu người nhận" : "Missing Recipients",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            txtNotificationRecipients.Focus();
+                        }
+                        return false;
+                    }
+
+                    foreach (var email in recipients)
+                    {
+                        try
+                        {
+                            var _ = new System.Net.Mail.MailAddress(email);
+                        }
+                        catch
+                        {
+                            if (showWarning)
+                            {
+                                MessageBox.Show(this,
+                                    (Strings.IsVi ? "Địa chỉ email không hợp lệ: " : "Invalid email address: ") + email,
+                                    Strings.IsVi ? "Email không hợp lệ" : "Invalid Email",
+                                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                txtNotificationRecipients.Focus();
+                            }
+                            return false;
+                        }
+                    }
                 }
             }
             return true;
+        }
+
+        private static string NormalizeLocalOrDrivePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            var trimmed = path.Trim();
+            if (trimmed.Length == 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+                return trimmed + "\\";
+            return trimmed;
+        }
+
+        private static string EnsureTrailingSeparator(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return string.Empty;
+            return path.EndsWith("\\", StringComparison.Ordinal) ? path : path + "\\";
         }
 
         private void GoToStep(int targetIndex)
@@ -454,19 +661,19 @@ namespace FtpSysPro.Manager.UI
                     {
                         _stepButtons[i].BackColor = Color.FromArgb(0, 102, 204);
                         _stepButtons[i].ForeColor = Color.White;
-                        _stepButtons[i].Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+                        _stepButtons[i].Font = _stepBoldFont;
                     }
                     else if (i < current)
                     {
                         _stepButtons[i].BackColor = Color.FromArgb(232, 245, 233);
                         _stepButtons[i].ForeColor = Color.FromArgb(46, 125, 50);
-                        _stepButtons[i].Font = new Font("Segoe UI", 8.5F, FontStyle.Regular);
+                        _stepButtons[i].Font = _stepRegularFont;
                     }
                     else
                     {
                         _stepButtons[i].BackColor = Color.FromArgb(245, 247, 250);
                         _stepButtons[i].ForeColor = Color.FromArgb(100, 110, 120);
-                        _stepButtons[i].Font = new Font("Segoe UI", 8.5F, FontStyle.Regular);
+                        _stepButtons[i].Font = _stepRegularFont;
                     }
                 }
             }
@@ -498,7 +705,7 @@ namespace FtpSysPro.Manager.UI
                     btnSave.Size = new Size(130, 34);
                     btnSave.BackColor = Color.FromArgb(40, 167, 69);
                     btnSave.ForeColor = Color.White;
-                    btnSave.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+                    btnSave.Font = _finishBoldFont;
                     btnSave.FlatAppearance.BorderSize = 0;
                 }
                 else
@@ -507,7 +714,7 @@ namespace FtpSysPro.Manager.UI
                     btnSave.Size = new Size(95, 34);
                     btnSave.BackColor = Color.FromArgb(240, 243, 246);
                     btnSave.ForeColor = Color.FromArgb(60, 70, 80);
-                    btnSave.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+                    btnSave.Font = _uiFont;
                     btnSave.FlatAppearance.BorderSize = 1;
                     btnSave.FlatAppearance.BorderColor = Color.FromArgb(205, 212, 220);
                 }
@@ -619,16 +826,23 @@ namespace FtpSysPro.Manager.UI
                 Cursor = Cursors.WaitCursor;
                 try
                 {
-                    var readyDrives = await Task.Run(() =>
+                    string freeUnit = Strings.IsVi ? "trống" : "free";
+                    var driveItems = await Task.Run(() =>
                     {
-                        var list = new List<DriveInfo>();
+                        var list = new List<(string Label, string Path)>();
                         try
                         {
                             foreach (var d in DriveInfo.GetDrives())
                             {
                                 try
                                 {
-                                    if (d.IsReady) list.Add(d);
+                                    if (!d.IsReady) continue;
+                                    string vol = "";
+                                    try { vol = d.VolumeLabel; } catch { }
+                                    string lbl = !string.IsNullOrEmpty(vol)
+                                        ? $"{d.Name} ({vol}) - {FormatBytes(d.AvailableFreeSpace)} {freeUnit}"
+                                        : $"{d.Name} [{d.DriveType}] - {FormatBytes(d.AvailableFreeSpace)} {freeUnit}";
+                                    list.Add((lbl, d.RootDirectory.FullName));
                                 }
                                 catch { }
                             }
@@ -637,30 +851,21 @@ namespace FtpSysPro.Manager.UI
                         return list;
                     });
 
-                    var driveMenu = new ContextMenuStrip();
-                    string freeUnit = Strings.IsVi ? "trống" : "free";
-                    foreach (var drive in readyDrives)
-                    {
-                        string label = $"{drive.Name} [{drive.DriveType}] - {FormatBytes(drive.AvailableFreeSpace)} {freeUnit}";
-                        try
-                        {
-                            if (!string.IsNullOrEmpty(drive.VolumeLabel))
-                            {
-                                label = $"{drive.Name} ({drive.VolumeLabel}) - {FormatBytes(drive.AvailableFreeSpace)} {freeUnit}";
-                            }
-                        }
-                        catch { }
-                        string drivePath = drive.RootDirectory.FullName;
-                        var item = new ToolStripMenuItem($"💾 {label}", null, (s2, e2) =>
-                        {
-                            AddSourceItem(drivePath);
-                            UpdateSourceSummary();
-                        });
-                        driveMenu.Items.Add(item);
-                    }
+                    if (IsDisposed || Disposing) return;
 
-                    if (driveMenu.Items.Count > 0)
+                    if (driveItems.Count > 0)
                     {
+                        var driveMenu = new ContextMenuStrip();
+                        driveMenu.Closed += (ms, me) => BeginInvoke(new Action(() => driveMenu.Dispose()));
+                        foreach (var di in driveItems)
+                        {
+                            string drivePath = di.Path;
+                            driveMenu.Items.Add(new ToolStripMenuItem($"💾 {di.Label}", null, (s2, e2) =>
+                            {
+                                AddSourceItem(drivePath);
+                                UpdateSourceSummary();
+                            }));
+                        }
                         driveMenu.Show(btnAddDrive, new Point(0, btnAddDrive.Height));
                     }
                     else
@@ -671,10 +876,20 @@ namespace FtpSysPro.Manager.UI
                             MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                 }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed && !Disposing)
+                    {
+                        MessageBox.Show(this, ex.Message, Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
                 finally
                 {
-                    btnAddDrive.Enabled = true;
-                    Cursor = Cursors.Default;
+                    if (!IsDisposed && !Disposing)
+                    {
+                        btnAddDrive.Enabled = true;
+                        Cursor = Cursors.Default;
+                    }
                 }
             };
 
@@ -760,6 +975,7 @@ namespace FtpSysPro.Manager.UI
             };
             txtExcludePatterns.TextChanged += (s, e) =>
             {
+                if (_isLoading) return;
                 _debounceTimer.Stop();
                 _debounceTimer.Start();
             };
@@ -786,49 +1002,29 @@ namespace FtpSysPro.Manager.UI
         private void AddSourceItem(string path)
         {
             if (string.IsNullOrWhiteSpace(path)) return;
-            path = path.Trim();
-            if (path.Length == 2 && char.IsLetter(path[0]) && path[1] == ':') path += "\\";
+            path = NormalizeLocalOrDrivePath(path);
+            if (!IsDriveRoot(path))
+            {
+                path = path.TrimEnd('\\', '/');
+            }
 
             foreach (ListViewItem existing in lvSources.Items)
             {
-                if (string.Equals(existing.Text, path, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(existing.Text.TrimEnd('\\', '/'), path.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
                     return;
             }
 
             var item = new ListViewItem(path);
-            if (IsDriveRoot(path))
-            {
-                long used = 0;
-                try
-                {
-                    var d = new DriveInfo(path);
-                    if (d.IsReady)
-                    {
-                        used = d.TotalSize - d.AvailableFreeSpace;
-                    }
-                }
-                catch { }
-                item.SubItems.Add(used > 0 ? FormatBytes(used) : "-");
-            }
-            else
-            {
-                item.SubItems.Add(Strings.IsVi ? "Đang tính..." : "Calculating...");
-            }
-
+            item.SubItems.Add(Strings.IsVi ? "Đang tính..." : "Calculating...");
             lvSources.Items.Add(item);
         }
 
         private async void UpdateSourceSummary()
         {
-            try
-            {
-                _sourceScanCts?.Cancel();
-                _sourceScanCts?.Dispose();
-            }
-            catch { }
-
+            var oldCts = _sourceScanCts;
             _sourceScanCts = new System.Threading.CancellationTokenSource();
             var token = _sourceScanCts.Token;
+            try { oldCts?.Cancel(); } catch { }
 
             var items = new List<ListViewItem>();
             foreach (ListViewItem item in lvSources.Items)
@@ -840,6 +1036,7 @@ namespace FtpSysPro.Manager.UI
             {
                 _lastCalculatedSize = 0;
                 _lastCalculatedFiles = 0;
+                _sourceScanCompleted = true;
                 lblSourceSummary.Text = Strings.TotalSourceSize + $" 0 B (0 {Strings.FilesUnit})";
                 return;
             }
@@ -866,16 +1063,15 @@ namespace FtpSysPro.Manager.UI
 
                     if (IsDriveRoot(path))
                     {
-                        long used = 0;
-                        try
+                        long used = await Task.Run(() =>
                         {
-                            var d = new DriveInfo(path);
-                            if (d.IsReady)
+                            try
                             {
-                                used = d.TotalSize - d.AvailableFreeSpace;
+                                var d = new DriveInfo(path);
+                                return d.IsReady ? (d.TotalSize - d.AvailableFreeSpace) : 0L;
                             }
-                        }
-                        catch { }
+                            catch { return 0L; }
+                        }, token);
 
                         totalBytes += used;
                         if (!token.IsCancellationRequested && !IsDisposed)
@@ -918,6 +1114,7 @@ namespace FtpSysPro.Manager.UI
                 {
                     _lastCalculatedSize = totalBytes;
                     _lastCalculatedFiles = totalFiles;
+                    _sourceScanCompleted = true;
                     lblSourceSummary.Text = totalFiles > 0
                         ? $"{Strings.TotalSourceSize} {FormatBytes(totalBytes)} ({totalFiles:N0} {Strings.FilesUnit})"
                         : $"{Strings.TotalSourceSize} {FormatBytes(totalBytes)}";
@@ -925,7 +1122,7 @@ namespace FtpSysPro.Manager.UI
             }
             catch (OperationCanceledException)
             {
-                // Task was cancelled by a newer scan, ignore
+                // Cancelled by a newer scan
             }
             catch
             {
@@ -1000,16 +1197,23 @@ namespace FtpSysPro.Manager.UI
                 Cursor = Cursors.WaitCursor;
                 try
                 {
-                    var readyDrives = await Task.Run(() =>
+                    string freeUnit = Strings.IsVi ? "trống" : "free";
+                    var driveItems = await Task.Run(() =>
                     {
-                        var list = new List<DriveInfo>();
+                        var list = new List<(string Label, string Path)>();
                         try
                         {
                             foreach (var d in DriveInfo.GetDrives())
                             {
                                 try
                                 {
-                                    if (d.IsReady) list.Add(d);
+                                    if (!d.IsReady) continue;
+                                    string vol = "";
+                                    try { vol = d.VolumeLabel; } catch { }
+                                    string lbl = !string.IsNullOrEmpty(vol)
+                                        ? $"{d.Name} ({vol}) - {FormatBytes(d.AvailableFreeSpace)} {freeUnit}"
+                                        : $"{d.Name} [{d.DriveType}] - {FormatBytes(d.AvailableFreeSpace)} {freeUnit}";
+                                    list.Add((lbl, d.RootDirectory.FullName));
                                 }
                                 catch { }
                             }
@@ -1018,25 +1222,17 @@ namespace FtpSysPro.Manager.UI
                         return list;
                     });
 
-                    var menu = new ContextMenuStrip();
-                    string freeUnit = Strings.IsVi ? "trống" : "free";
-                    foreach (var drive in readyDrives)
-                    {
-                        string label = $"{drive.Name} [{drive.DriveType}] - {FormatBytes(drive.AvailableFreeSpace)} {freeUnit}";
-                        try
-                        {
-                            if (!string.IsNullOrEmpty(drive.VolumeLabel))
-                            {
-                                label = $"{drive.Name} ({drive.VolumeLabel}) - {FormatBytes(drive.AvailableFreeSpace)} {freeUnit}";
-                            }
-                        }
-                        catch { }
-                        string path = drive.RootDirectory.FullName;
-                        menu.Items.Add(new ToolStripMenuItem($"💾 {label}", null, (s2, e2) => txtLocalPath.Text = path));
-                    }
+                    if (IsDisposed || Disposing) return;
 
-                    if (menu.Items.Count > 0)
+                    if (driveItems.Count > 0)
                     {
+                        var menu = new ContextMenuStrip();
+                        menu.Closed += (ms, me) => BeginInvoke(new Action(() => menu.Dispose()));
+                        foreach (var di in driveItems)
+                        {
+                            string path = di.Path;
+                            menu.Items.Add(new ToolStripMenuItem($"💾 {di.Label}", null, (s2, e2) => txtLocalPath.Text = path));
+                        }
                         menu.Show(btnDrive, new Point(0, btnDrive.Height));
                     }
                     else
@@ -1047,10 +1243,20 @@ namespace FtpSysPro.Manager.UI
                             MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                 }
+                catch (Exception ex)
+                {
+                    if (!IsDisposed && !Disposing)
+                    {
+                        MessageBox.Show(this, ex.Message, Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
                 finally
                 {
-                    btnDrive.Enabled = true;
-                    Cursor = Cursors.Default;
+                    if (!IsDisposed && !Disposing)
+                    {
+                        btnDrive.Enabled = true;
+                        Cursor = Cursors.Default;
+                    }
                 }
             };
 
@@ -1302,8 +1508,15 @@ namespace FtpSysPro.Manager.UI
                 if (lvSchedules.SelectedIndices.Count > 0)
                 {
                     int idx = lvSchedules.SelectedIndices[0];
-                    _job.Schedules.RemoveAt(idx);
-                    RefreshScheduleList();
+                    if (MessageBox.Show(this,
+                        Strings.IsVi ? "Bạn có chắc chắn muốn xóa lịch thực thi đã chọn không?" : "Are you sure you want to delete the selected schedule?",
+                        Strings.ConfirmDeleteTitle,
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question) == DialogResult.Yes)
+                    {
+                        _job.Schedules.RemoveAt(idx);
+                        RefreshScheduleList();
+                    }
                 }
             };
 
@@ -1372,6 +1585,8 @@ namespace FtpSysPro.Manager.UI
 
         public static string FormatScheduleDetail(ScheduleDefinition s)
         {
+            if (s == null) return "";
+            var days = s.DaysOfWeek ?? new List<int>();
             if (Strings.IsVi)
             {
                 switch (s.IntervalType)
@@ -1379,7 +1594,7 @@ namespace FtpSysPro.Manager.UI
                     case ScheduleIntervalType.Daily:
                         return $"Hằng ngày vào lúc {s.TimeOfDay}";
                     case ScheduleIntervalType.Weekly:
-                        return $"Thứ {string.Join(", ", s.DaysOfWeek)} vào lúc {s.TimeOfDay}";
+                        return $"{FormatDaysOfWeek(days, true)} vào lúc {s.TimeOfDay}";
                     case ScheduleIntervalType.Monthly:
                         return $"Ngày {s.DayOfMonth} hằng tháng vào lúc {s.TimeOfDay}";
                     case ScheduleIntervalType.RepeatEvery:
@@ -1397,7 +1612,7 @@ namespace FtpSysPro.Manager.UI
                     case ScheduleIntervalType.Daily:
                         return $"Daily at {s.TimeOfDay}";
                     case ScheduleIntervalType.Weekly:
-                        return $"Weekly on {string.Join(", ", s.DaysOfWeek)} at {s.TimeOfDay}";
+                        return $"Weekly on {FormatDaysOfWeek(days, false)} at {s.TimeOfDay}";
                     case ScheduleIntervalType.Monthly:
                         return $"Monthly on day {s.DayOfMonth} at {s.TimeOfDay}";
                     case ScheduleIntervalType.RepeatEvery:
@@ -1408,6 +1623,22 @@ namespace FtpSysPro.Manager.UI
                         return "";
                 }
             }
+        }
+
+        private static string FormatDaysOfWeek(IEnumerable<int> days, bool isVi)
+        {
+            string[] namesVi = { "CN", "T2", "T3", "T4", "T5", "T6", "T7" };
+            string[] namesEn = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+            var names = isVi ? namesVi : namesEn;
+
+            var formatted = days
+                .Where(d => d >= 0 && d <= 6)
+                .Distinct()
+                .OrderBy(d => d)
+                .Select(d => names[d])
+                .ToList();
+
+            return formatted.Count > 0 ? string.Join(", ", formatted) : "-";
         }
 
         private TabPage CreateRetentionTab()
@@ -1587,111 +1818,142 @@ namespace FtpSysPro.Manager.UI
             return page;
         }
 
+        private static decimal ClampNumeric(int value, NumericUpDown control)
+        {
+            if (value < (int)control.Minimum) return control.Minimum;
+            if (value > (int)control.Maximum) return control.Maximum;
+            return value;
+        }
+
         private void LoadData()
         {
-            txtName.Text = _job.Name;
-            txtDescription.Text = _job.Description;
-            chkEnabled.Checked = _job.Enabled;
-            if (_job.BackupType == BackupType.Full)
-                rbModeFull.Checked = true;
-            else
-                rbModeIncremental.Checked = true;
-
-            lvSources.Items.Clear();
-            if (_job.SourceDirectories != null)
+            _isLoading = true;
+            try
             {
+                if (_job.Destination == null) _job.Destination = new DestinationConfig();
+                if (_job.Compression == null) _job.Compression = new CompressionOptions();
+                if (_job.Integrity == null) _job.Integrity = new IntegrityOptions();
+                if (_job.Retention == null) _job.Retention = new RetentionPolicy();
+                if (_job.Notification == null) _job.Notification = new NotificationOptions();
+                if (_job.Schedules == null) _job.Schedules = new List<ScheduleDefinition>();
+                if (_job.SourceDirectories == null) _job.SourceDirectories = new List<string>();
+
+                // Wire modification tracking once
+                txtUncPass.TextChanged += (s, e) => { if (!_isLoading) _uncPassModified = true; };
+                txtFtpPass.TextChanged += (s, e) => { if (!_isLoading) _ftpPassModified = true; };
+                txtSftpPass.TextChanged += (s, e) => { if (!_isLoading) _sftpPassModified = true; };
+                txtSftpKeyPass.TextChanged += (s, e) => { if (!_isLoading) _sftpKeyPassModified = true; };
+                txtZipPassword.TextChanged += (s, e) => { if (!_isLoading) _zipPassModified = true; };
+
+                txtName.Text = _job.Name ?? string.Empty;
+                txtDescription.Text = _job.Description ?? string.Empty;
+                chkEnabled.Checked = _job.Enabled;
+                if (_job.BackupType == BackupType.Full)
+                    rbModeFull.Checked = true;
+                else
+                    rbModeIncremental.Checked = true;
+
+                lvSources.Items.Clear();
                 foreach (var s in _job.SourceDirectories)
                     AddSourceItem(s);
+
+                txtExcludePatterns.Text = string.Join(", ", _job.ExcludePatterns ?? new List<string>());
+
+                // Destination
+                int destIdx = (int)_job.Destination.Type;
+                cboDestType.SelectedIndex = (destIdx >= 0 && destIdx < cboDestType.Items.Count) ? destIdx : 0;
+                txtLocalPath.Text = _job.Destination.LocalPath ?? string.Empty;
+                txtUncUser.Text = _job.Destination.UncUsername ?? string.Empty;
+                txtUncPass.Text = SecretProtector.TryUnprotect(_job.Destination.UncPasswordProtected, out var uPass, out _) ? uPass : string.Empty;
+
+                txtFtpHost.Text = _job.Destination.FtpHost ?? string.Empty;
+                numFtpPort.Value = ClampNumeric(_job.Destination.FtpPort > 0 ? _job.Destination.FtpPort : 21, numFtpPort);
+                txtFtpUser.Text = _job.Destination.FtpUsername ?? string.Empty;
+                txtFtpPass.Text = SecretProtector.TryUnprotect(_job.Destination.FtpPasswordProtected, out var fPass, out _) ? fPass : string.Empty;
+                txtFtpRemotePath.Text = string.IsNullOrEmpty(_job.Destination.FtpRemotePath) ? "/" : _job.Destination.FtpRemotePath;
+                int ftpEncIdx = (int)_job.Destination.FtpEncryption;
+                cboFtpEncryption.SelectedIndex = (ftpEncIdx >= 0 && ftpEncIdx < cboFtpEncryption.Items.Count) ? ftpEncIdx : 0;
+                chkFtpPassive.Checked = _job.Destination.FtpPassiveMode;
+
+                txtSftpHost.Text = _job.Destination.SftpHost ?? string.Empty;
+                numSftpPort.Value = ClampNumeric(_job.Destination.SftpPort > 0 ? _job.Destination.SftpPort : 22, numSftpPort);
+                txtSftpUser.Text = _job.Destination.SftpUsername ?? string.Empty;
+                txtSftpPass.Text = SecretProtector.TryUnprotect(_job.Destination.SftpPasswordProtected, out var sPass, out _) ? sPass : string.Empty;
+                txtSftpKeyPath.Text = _job.Destination.SftpPrivateKeyPath ?? string.Empty;
+                txtSftpKeyPass.Text = SecretProtector.TryUnprotect(_job.Destination.SftpPrivateKeyPassphraseProtected, out var kPass, out _) ? kPass : string.Empty;
+                txtSftpRemotePath.Text = string.IsNullOrEmpty(_job.Destination.SftpRemotePath) ? "/" : _job.Destination.SftpRemotePath;
+
+                // Options
+                chkCompressionEnabled.Checked = _job.Compression.Enabled;
+                grpZip.Enabled = _job.Compression.Enabled;
+                switch (_job.Compression.Level)
+                {
+                    case CompressionLevel.None: cboCompressionLevel.SelectedIndex = 0; break;
+                    case CompressionLevel.Fastest: cboCompressionLevel.SelectedIndex = 1; break;
+                    case CompressionLevel.Maximum: cboCompressionLevel.SelectedIndex = 3; break;
+                    default: cboCompressionLevel.SelectedIndex = 2; break;
+                }
+                chkEncryptZip.Checked = _job.Compression.EncryptWithPassword;
+                txtZipPassword.Text = SecretProtector.TryUnprotect(_job.Compression.PasswordProtected, out var zPass, out _) ? zPass : string.Empty;
+
+                // Integrity
+                chkEnableVss.Checked = _job.Integrity.EnableVss;
+                chkCheckDiskSpace.Checked = _job.Integrity.CheckFreeDiskSpace;
+                chkVerifyChecksum.Checked = _job.Integrity.VerifySha256Checksum;
+                numNetworkRetry.Value = ClampNumeric(_job.Integrity.NetworkRetryCount, numNetworkRetry);
+
+                // Schedules
+                RefreshScheduleList();
+
+                // Retention (always load both numeric fields so toggling radio preserves stored values)
+                numKeepDays.Value = ClampNumeric(_job.Retention.KeepDays > 0 ? _job.Retention.KeepDays : 30, numKeepDays);
+                numKeepFullCount.Value = ClampNumeric(_job.Retention.KeepFullCount > 0 ? _job.Retention.KeepFullCount : 5, numKeepFullCount);
+                switch (_job.Retention.Type)
+                {
+                    case RetentionType.KeepDays:
+                        rbKeepDays.Checked = true;
+                        break;
+                    case RetentionType.KeepAll:
+                        rbKeepAll.Checked = true;
+                        break;
+                    default:
+                        rbKeepFullCount.Checked = true;
+                        break;
+                }
+
+                // Notification
+                chkNotificationEnabled.Checked = _job.Notification.Enabled;
+                int condIdx = _job.Notification.Condition == NotificationCondition.Never
+                    ? 0
+                    : Math.Max(0, Math.Min(cboNotificationCondition.Items.Count - 1, (int)_job.Notification.Condition));
+                cboNotificationCondition.SelectedIndex = condIdx;
+                txtNotificationRecipients.Text = string.Join(", ", _job.Notification.Recipients ?? new List<string>());
+                txtNotificationSubject.Text = string.IsNullOrEmpty(_job.Notification.CustomSubjectPrefix) ? "[FtpSysPro]" : _job.Notification.CustomSubjectPrefix;
+
+                _uncPassModified = false;
+                _ftpPassModified = false;
+                _sftpPassModified = false;
+                _sftpKeyPassModified = false;
+                _zipPassModified = false;
+            }
+            finally
+            {
+                _isLoading = false;
             }
 
-            txtExcludePatterns.Text = string.Join(", ", _job.ExcludePatterns ?? new List<string>());
             UpdateSourceSummary();
-
-            // Destination
-            cboDestType.SelectedIndex = (int)_job.Destination.Type;
-            txtLocalPath.Text = _job.Destination.LocalPath;
-            txtUncUser.Text = _job.Destination.UncUsername;
-            txtUncPass.Text = SecretProtector.Unprotect(_job.Destination.UncPasswordProtected);
-
-            txtFtpHost.Text = _job.Destination.FtpHost;
-            numFtpPort.Value = _job.Destination.FtpPort > 0 ? _job.Destination.FtpPort : 21;
-            txtFtpUser.Text = _job.Destination.FtpUsername;
-            txtFtpPass.Text = SecretProtector.Unprotect(_job.Destination.FtpPasswordProtected);
-            txtFtpRemotePath.Text = string.IsNullOrEmpty(_job.Destination.FtpRemotePath) ? "/" : _job.Destination.FtpRemotePath;
-            cboFtpEncryption.SelectedIndex = (int)_job.Destination.FtpEncryption;
-            chkFtpPassive.Checked = _job.Destination.FtpPassiveMode;
-
-            txtSftpHost.Text = _job.Destination.SftpHost;
-            numSftpPort.Value = _job.Destination.SftpPort > 0 ? _job.Destination.SftpPort : 22;
-            txtSftpUser.Text = _job.Destination.SftpUsername;
-            txtSftpPass.Text = SecretProtector.Unprotect(_job.Destination.SftpPasswordProtected);
-            txtSftpKeyPath.Text = _job.Destination.SftpPrivateKeyPath;
-            txtSftpKeyPass.Text = SecretProtector.Unprotect(_job.Destination.SftpPrivateKeyPassphraseProtected);
-            txtSftpRemotePath.Text = string.IsNullOrEmpty(_job.Destination.SftpRemotePath) ? "/" : _job.Destination.SftpRemotePath;
-
-            // Options
-            chkCompressionEnabled.Checked = _job.Compression.Enabled;
-            grpZip.Enabled = _job.Compression.Enabled;
-            switch (_job.Compression.Level)
-            {
-                case CompressionLevel.None: cboCompressionLevel.SelectedIndex = 0; break;
-                case CompressionLevel.Fastest: cboCompressionLevel.SelectedIndex = 1; break;
-                case CompressionLevel.Maximum: cboCompressionLevel.SelectedIndex = 3; break;
-                default: cboCompressionLevel.SelectedIndex = 2; break;
-            }
-            chkEncryptZip.Checked = _job.Compression.EncryptWithPassword;
-            txtZipPassword.Text = SecretProtector.Unprotect(_job.Compression.PasswordProtected);
-
-            // Integrity
-            chkEnableVss.Checked = _job.Integrity?.EnableVss ?? true;
-            chkCheckDiskSpace.Checked = _job.Integrity?.CheckFreeDiskSpace ?? true;
-            chkVerifyChecksum.Checked = _job.Integrity?.VerifySha256Checksum ?? true;
-            numNetworkRetry.Value = Math.Max(1, Math.Min(10, _job.Integrity?.NetworkRetryCount ?? 3));
-
-            // Schedules
-            RefreshScheduleList();
-
-            // Retention
-            switch (_job.Retention.Type)
-            {
-                case RetentionType.KeepDays:
-                    rbKeepDays.Checked = true;
-                    numKeepDays.Value = Math.Max(1, _job.Retention.KeepDays);
-                    break;
-                case RetentionType.KeepAll:
-                    rbKeepAll.Checked = true;
-                    break;
-                default:
-                    rbKeepFullCount.Checked = true;
-                    numKeepFullCount.Value = Math.Max(1, _job.Retention.KeepFullCount);
-                    break;
-            }
-
-            // Notification
-            chkNotificationEnabled.Checked = _job.Notification.Enabled;
-            cboNotificationCondition.SelectedIndex = Math.Min(2, (int)_job.Notification.Condition);
-            txtNotificationRecipients.Text = string.Join(", ", _job.Notification.Recipients);
-            txtNotificationSubject.Text = string.IsNullOrEmpty(_job.Notification.CustomSubjectPrefix) ? "[FtpSysPro]" : _job.Notification.CustomSubjectPrefix;
         }
 
         private bool SaveData()
         {
-            if (!ValidateCurrentStep(0, true))
+            int[] stepsToValidate = { 0, 1, 2, 3, 6 };
+            foreach (var step in stepsToValidate)
             {
-                GoToStep(0);
-                return false;
-            }
-
-            if (!ValidateCurrentStep(1, true))
-            {
-                GoToStep(1);
-                return false;
-            }
-
-            if (!ValidateCurrentStep(2, true))
-            {
-                GoToStep(2);
-                return false;
+                if (!ValidateCurrentStep(step, true))
+                {
+                    GoToStep(step);
+                    return false;
+                }
             }
 
             _job.Name = txtName.Text.Trim();
@@ -1709,30 +1971,41 @@ namespace FtpSysPro.Manager.UI
                 .Where(p => !string.IsNullOrEmpty(p))
                 .ToList();
 
-            _job.SourceSizeBytes = _lastCalculatedSize;
-            _job.SourceFileCount = _lastCalculatedFiles;
+            if (_sourceScanCompleted)
+            {
+                _job.SourceSizeBytes = _lastCalculatedSize;
+                _job.SourceFileCount = _lastCalculatedFiles;
+            }
 
             // Destination
             _job.Destination.Type = (DestinationType)cboDestType.SelectedIndex;
-            _job.Destination.LocalPath = txtLocalPath.Text.Trim();
+            _job.Destination.LocalPath = NormalizeLocalOrDrivePath(txtLocalPath.Text);
             _job.Destination.UncUsername = txtUncUser.Text.Trim();
-            _job.Destination.UncPasswordProtected = SecretProtector.Protect(txtUncPass.Text);
+            _job.Destination.UncPasswordProtected = (!_uncPassModified && !string.IsNullOrEmpty(_origUncPassProtected))
+                ? _origUncPassProtected
+                : SecretProtector.Protect(txtUncPass.Text);
 
             _job.Destination.FtpHost = txtFtpHost.Text.Trim();
             _job.Destination.FtpPort = (int)numFtpPort.Value;
             _job.Destination.FtpUsername = txtFtpUser.Text.Trim();
-            _job.Destination.FtpPasswordProtected = SecretProtector.Protect(txtFtpPass.Text);
-            _job.Destination.FtpRemotePath = txtFtpRemotePath.Text.Trim();
+            _job.Destination.FtpPasswordProtected = (!_ftpPassModified && !string.IsNullOrEmpty(_origFtpPassProtected))
+                ? _origFtpPassProtected
+                : SecretProtector.Protect(txtFtpPass.Text);
+            _job.Destination.FtpRemotePath = string.IsNullOrWhiteSpace(txtFtpRemotePath.Text) ? "/" : txtFtpRemotePath.Text.Trim();
             _job.Destination.FtpEncryption = (FtpEncryptionMode)cboFtpEncryption.SelectedIndex;
             _job.Destination.FtpPassiveMode = chkFtpPassive.Checked;
 
             _job.Destination.SftpHost = txtSftpHost.Text.Trim();
             _job.Destination.SftpPort = (int)numSftpPort.Value;
             _job.Destination.SftpUsername = txtSftpUser.Text.Trim();
-            _job.Destination.SftpPasswordProtected = SecretProtector.Protect(txtSftpPass.Text);
+            _job.Destination.SftpPasswordProtected = (!_sftpPassModified && !string.IsNullOrEmpty(_origSftpPassProtected))
+                ? _origSftpPassProtected
+                : SecretProtector.Protect(txtSftpPass.Text);
             _job.Destination.SftpPrivateKeyPath = txtSftpKeyPath.Text.Trim();
-            _job.Destination.SftpPrivateKeyPassphraseProtected = SecretProtector.Protect(txtSftpKeyPass.Text);
-            _job.Destination.SftpRemotePath = txtSftpRemotePath.Text.Trim();
+            _job.Destination.SftpPrivateKeyPassphraseProtected = (!_sftpKeyPassModified && !string.IsNullOrEmpty(_origSftpKeyPassProtected))
+                ? _origSftpKeyPassProtected
+                : SecretProtector.Protect(txtSftpKeyPass.Text);
+            _job.Destination.SftpRemotePath = string.IsNullOrWhiteSpace(txtSftpRemotePath.Text) ? "/" : txtSftpRemotePath.Text.Trim();
 
             // Options
             _job.Compression.Enabled = chkCompressionEnabled.Checked;
@@ -1744,7 +2017,9 @@ namespace FtpSysPro.Manager.UI
                 default: _job.Compression.Level = CompressionLevel.Normal; break;
             }
             _job.Compression.EncryptWithPassword = chkEncryptZip.Checked;
-            _job.Compression.PasswordProtected = SecretProtector.Protect(txtZipPassword.Text);
+            _job.Compression.PasswordProtected = (!_zipPassModified && !string.IsNullOrEmpty(_origZipPassProtected))
+                ? _origZipPassProtected
+                : SecretProtector.Protect(txtZipPassword.Text);
 
             // Integrity
             if (_job.Integrity == null) _job.Integrity = new IntegrityOptions();
@@ -1754,20 +2029,14 @@ namespace FtpSysPro.Manager.UI
             _job.Integrity.NetworkRetryCount = (int)numNetworkRetry.Value;
 
             // Retention
+            _job.Retention.KeepDays = (int)numKeepDays.Value;
+            _job.Retention.KeepFullCount = (int)numKeepFullCount.Value;
             if (rbKeepDays.Checked)
-            {
                 _job.Retention.Type = RetentionType.KeepDays;
-                _job.Retention.KeepDays = (int)numKeepDays.Value;
-            }
             else if (rbKeepAll.Checked)
-            {
                 _job.Retention.Type = RetentionType.KeepAll;
-            }
             else
-            {
                 _job.Retention.Type = RetentionType.KeepFullCount;
-                _job.Retention.KeepFullCount = (int)numKeepFullCount.Value;
-            }
 
             // Notification
             _job.Notification.Enabled = chkNotificationEnabled.Checked;
@@ -1791,17 +2060,18 @@ namespace FtpSysPro.Manager.UI
             return true;
         }
 
-        protected override void OnFormClosing(FormClosingEventArgs e)
+        protected override void Dispose(bool disposing)
         {
-            base.OnFormClosing(e);
-            try
+            if (disposing)
             {
-                _sourceScanCts?.Cancel();
-                _sourceScanCts?.Dispose();
-                _debounceTimer?.Stop();
-                _debounceTimer?.Dispose();
+                try { _sourceScanCts?.Cancel(); } catch { }
+                try { _debounceTimer?.Stop(); _debounceTimer?.Dispose(); } catch { }
+                _uiFont?.Dispose();
+                _stepBoldFont?.Dispose();
+                _stepRegularFont?.Dispose();
+                _finishBoldFont?.Dispose();
             }
-            catch { }
+            base.Dispose(disposing);
         }
     }
 
@@ -1932,17 +2202,19 @@ namespace FtpSysPro.Manager.UI
                 Checked = true
             };
 
-            // 3. Compact 12h / 24h format selector
+            // 3. Dedicated row for 12h / 24h format selector inside grpSettings (zero overlap/clipping)
             pnlTimeFormat = new FlowLayoutPanel
             {
-                Size = new Size(165, 26),
+                Location = new Point(15, 22),
+                Size = new Size(445, 26),
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
                 Margin = new Padding(0)
             };
-            rbTime24h = new RadioButton { Text = Strings.IsVi ? "24 giờ" : "24-hour", AutoSize = true, Checked = true, Margin = new Padding(0, 3, 10, 0) };
-            rbTime12h = new RadioButton { Text = Strings.IsVi ? "12 giờ AM/PM" : "12-hour", AutoSize = true, Margin = new Padding(0, 3, 0, 0) };
-            pnlTimeFormat.Controls.AddRange(new Control[] { rbTime24h, rbTime12h });
+            var lblTimeFmt = new Label { Text = Strings.IsVi ? "Định dạng giờ:" : "Time format:", AutoSize = true, Margin = new Padding(0, 5, 10, 0) };
+            rbTime24h = new RadioButton { Text = Strings.IsVi ? "24 giờ" : "24-hour", AutoSize = true, Checked = true, Margin = new Padding(0, 3, 14, 0) };
+            rbTime12h = new RadioButton { Text = Strings.IsVi ? "12 giờ (AM/PM)" : "12-hour (AM/PM)", AutoSize = true, Margin = new Padding(0, 3, 0, 0) };
+            pnlTimeFormat.Controls.AddRange(new Control[] { lblTimeFmt, rbTime24h, rbTime12h });
 
             rbTime24h.CheckedChanged += (s, e) => { if (rbTime24h.Checked) UpdateTimePickerFormats(); };
             rbTime12h.CheckedChanged += (s, e) => { if (rbTime12h.Checked) UpdateTimePickerFormats(); };
@@ -1952,9 +2224,10 @@ namespace FtpSysPro.Manager.UI
             {
                 Text = Strings.IsVi ? "Thiết lập thời gian & Chu kỳ" : "Time & Interval Settings",
                 Location = new Point(20, 95),
-                Size = new Size(475, 230),
+                Size = new Size(480, 255),
                 Font = new Font("Segoe UI", 9F)
             };
+            Height = 445;
 
             pnlDaily = CreateDailyPanel();
             pnlWeekly = CreateWeeklyPanel();
@@ -1962,12 +2235,13 @@ namespace FtpSysPro.Manager.UI
             pnlRepeat = CreateRepeatPanel();
             pnlOnce = CreateOncePanel();
 
-            pnlDaily.Location = new Point(15, 24);
-            pnlWeekly.Location = new Point(15, 24);
-            pnlMonthly.Location = new Point(15, 24);
-            pnlRepeat.Location = new Point(15, 24);
-            pnlOnce.Location = new Point(15, 24);
+            pnlDaily.Location = new Point(15, 52);
+            pnlWeekly.Location = new Point(15, 52);
+            pnlMonthly.Location = new Point(15, 52);
+            pnlRepeat.Location = new Point(15, 52);
+            pnlOnce.Location = new Point(15, 52);
 
+            grpSettings.Controls.Add(pnlTimeFormat);
             grpSettings.Controls.AddRange(new Control[] { pnlDaily, pnlWeekly, pnlMonthly, pnlRepeat, pnlOnce });
 
             cboIntervalType.SelectedIndexChanged += (s, e) =>
@@ -1977,14 +2251,13 @@ namespace FtpSysPro.Manager.UI
                 pnlWeekly.Visible = cboIntervalType.SelectedIndex == 2;
                 pnlMonthly.Visible = cboIntervalType.SelectedIndex == 3;
                 pnlRepeat.Visible = cboIntervalType.SelectedIndex == 4;
-                PositionTimeFormatPanel();
             };
 
             // 5. Bottom Action Buttons
             var btnOk = new Button
             {
                 Text = "💾 " + Strings.Save,
-                Location = new Point(285, 338),
+                Location = new Point(290, 362),
                 Size = new Size(105, 32),
                 BackColor = Color.FromArgb(0, 120, 215),
                 ForeColor = Color.White,
@@ -1997,13 +2270,16 @@ namespace FtpSysPro.Manager.UI
             {
                 Text = Strings.Cancel,
                 DialogResult = DialogResult.Cancel,
-                Location = new Point(400, 338),
+                Location = new Point(405, 362),
                 Size = new Size(95, 32),
                 FlatStyle = FlatStyle.Flat
             };
 
             btnOk.Click += (s, e) =>
             {
+                if (!ValidateSchedule())
+                    return;
+
                 SaveData();
                 DialogResult = DialogResult.OK;
                 Close();
@@ -2018,56 +2294,40 @@ namespace FtpSysPro.Manager.UI
 
             AcceptButton = btnOk;
             CancelButton = btnCancel;
-
-            PositionTimeFormatPanel();
         }
 
-        private void PositionTimeFormatPanel()
+        private bool ValidateSchedule()
         {
-            if (pnlTimeFormat == null) return;
-            switch (cboIntervalType.SelectedIndex)
+            var type = (ScheduleIntervalType)cboIntervalType.SelectedIndex;
+            if (type == ScheduleIntervalType.Weekly)
             {
-                case 0:
-                    if (pnlOnce != null)
-                    {
-                        pnlOnce.Controls.Add(pnlTimeFormat);
-                        pnlTimeFormat.Location = new Point(275, 12);
-                        pnlTimeFormat.BringToFront();
-                    }
-                    break;
-                case 1:
-                    if (pnlDaily != null)
-                    {
-                        pnlDaily.Controls.Add(pnlTimeFormat);
-                        pnlTimeFormat.Location = new Point(215, 12);
-                        pnlTimeFormat.BringToFront();
-                    }
-                    break;
-                case 2:
-                    if (pnlWeekly != null)
-                    {
-                        pnlWeekly.Controls.Add(pnlTimeFormat);
-                        pnlTimeFormat.Location = new Point(215, 10);
-                        pnlTimeFormat.BringToFront();
-                    }
-                    break;
-                case 3:
-                    if (pnlMonthly != null)
-                    {
-                        pnlMonthly.Controls.Add(pnlTimeFormat);
-                        pnlTimeFormat.Location = new Point(275, 48);
-                        pnlTimeFormat.BringToFront();
-                    }
-                    break;
-                case 4:
-                    if (pnlRepeat != null)
-                    {
-                        pnlRepeat.Controls.Add(pnlTimeFormat);
-                        pnlTimeFormat.Location = new Point(325, 48);
-                        pnlTimeFormat.BringToFront();
-                    }
-                    break;
+                bool anyChecked = false;
+                for (int i = 0; i < 7; i++)
+                {
+                    if (clbDaysOfWeek.GetItemChecked(i)) { anyChecked = true; break; }
+                }
+                if (!anyChecked)
+                {
+                    MessageBox.Show(this,
+                        Strings.IsVi ? "Vui lòng chọn ít nhất một ngày trong tuần." : "Please select at least one day of the week.",
+                        Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
             }
+            else if (type == ScheduleIntervalType.Once)
+            {
+                if (dtpOnce.Value <= DateTime.Now)
+                {
+                    var res = MessageBox.Show(this,
+                        Strings.IsVi
+                            ? "Thời điểm chạy một lần đang nằm trong quá khứ và sẽ không bao giờ kích hoạt.\n\nBạn có muốn quay lại chỉnh sửa thời gian không?"
+                            : "The one-time execution timestamp is in the past and will never trigger.\n\nWould you like to go back and adjust the time?",
+                        Strings.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (res == DialogResult.Yes)
+                        return false;
+                }
+            }
+            return true;
         }
 
         private void UpdateTimePickerFormats()
@@ -2254,9 +2514,9 @@ namespace FtpSysPro.Manager.UI
                 AutoSize = true,
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold)
             };
-            dtpRepeatStart = new DateTimePicker { Location = new Point(115, 48), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 85 };
-            var lblTo = new Label { Text = Strings.IsVi ? "đến" : "to", Location = new Point(205, 52), AutoSize = true };
-            dtpRepeatEnd = new DateTimePicker { Location = new Point(230, 48), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 85 };
+            dtpRepeatStart = new DateTimePicker { Location = new Point(115, 48), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 105 };
+            var lblTo = new Label { Text = Strings.IsVi ? "đến" : "to", Location = new Point(228, 52), AutoSize = true };
+            dtpRepeatEnd = new DateTimePicker { Location = new Point(265, 48), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 105 };
 
             pnl.Controls.AddRange(new Control[] { lblEvery, numRepeatInterval, lblUnit, lblRange, dtpRepeatStart, lblTo, dtpRepeatEnd });
             return pnl;
@@ -2297,7 +2557,7 @@ namespace FtpSysPro.Manager.UI
             }
 
             numDayOfMonth.Value = Math.Max(1, Math.Min(31, _schedule.DayOfMonth));
-            numRepeatInterval.Value = Math.Max(1, _schedule.RepeatIntervalMinutes);
+            numRepeatInterval.Value = Math.Max(1, Math.Min(1440, _schedule.RepeatIntervalMinutes));
 
             if (TimeSpan.TryParse(_schedule.RepeatStartTime, out var tsStart))
                 dtpRepeatStart.Value = DateTime.Today.Add(tsStart);
@@ -2305,7 +2565,16 @@ namespace FtpSysPro.Manager.UI
                 dtpRepeatEnd.Value = DateTime.Today.Add(tsEnd);
 
             if (_schedule.RunOnceLocalTime.HasValue)
-                dtpOnce.Value = _schedule.RunOnceLocalTime.Value;
+            {
+                var v = _schedule.RunOnceLocalTime.Value;
+                if (v < dtpOnce.MinDate) v = dtpOnce.MinDate;
+                if (v > dtpOnce.MaxDate) v = dtpOnce.MaxDate;
+                dtpOnce.Value = v;
+            }
+            else if (_isNew)
+            {
+                dtpOnce.Value = DateTime.Now.AddHours(1);
+            }
 
             UpdateTimePickerFormats();
         }

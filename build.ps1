@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Script biên dịch và đóng gói bộ cài đặt FtpSysPro.
 .DESCRIPTION
@@ -21,11 +21,30 @@ Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "  FtpSysPro - Build & Packaging Script    " -ForegroundColor Cyan
 Write-Host "==========================================" -ForegroundColor Cyan
 
-# 1. Restore & Build
-Write-Host "`n[1/3] Restoring packages and building solution (Release)..." -ForegroundColor Yellow
-dotnet restore FtpSysPro.sln
-dotnet build FtpSysPro.sln -c Release --no-restore
+# Read version from Directory.Build.props (single source of truth)
+$propsPath = Join-Path $ScriptDir "Directory.Build.props"
+$appVersion = "1.3.0"
+if (Test-Path $propsPath) {
+    [xml]$propsXml = Get-Content $propsPath -Raw
+    $verNode = $propsXml.Project.PropertyGroup.Version | Select-Object -First 1
+    if ($verNode) { $appVersion = $verNode.Trim() }
+}
 
+# 1. Clean, Restore & Build
+Write-Host "`n[1/3] Cleaning, restoring packages and building solution v$appVersion (Release)..." -ForegroundColor Yellow
+dotnet clean FtpSysPro.sln -c Release
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Clean failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
+
+dotnet restore FtpSysPro.sln
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Restore failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
+
+dotnet build FtpSysPro.sln -c Release --no-restore
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Build failed with exit code $LASTEXITCODE"
     exit $LASTEXITCODE
@@ -75,26 +94,24 @@ if (-not $SkipInstaller) {
     if ($null -ne $iscc) {
         Write-Host "Found Inno Setup compiler: $iscc" -ForegroundColor Gray
         $issFile = Join-Path $ScriptDir "installer\FtpSysPro.iss"
+        $distDir = Join-Path $ScriptDir "dist"
 
         # Clean older installers to keep only the active release in dist/
-        $issContent = Get-Content $issFile -Raw
-        if ($issContent -match '#define\s+MyAppVersion\s+"([^"]+)"') {
-            $currentVer = $matches[1]
-            $currentInstaller = "FTPSys_Pro_Setup_v$currentVer.exe"
-            Get-ChildItem -Path (Join-Path $ScriptDir "dist") -Filter "*.exe" -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -ne $currentInstaller } |
+        if (Test-Path $distDir) {
+            Get-ChildItem -Path $distDir -Filter "*.exe" -ErrorAction SilentlyContinue |
                 Remove-Item -Force -ErrorAction SilentlyContinue
         }
 
-        & $iscc $issFile
+        & $iscc "/DMyAppVersion=$appVersion" $issFile
 
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "Installer package created successfully in .\dist\" -ForegroundColor Green
-            Get-ChildItem -Path (Join-Path $ScriptDir "dist") -Filter "*.exe" | ForEach-Object {
-                Write-Host " -> $($_.FullName) ($([math]::Round($_.Length / 1MB, 2)) MB)" -ForegroundColor Cyan
-            }
-        } else {
-            Write-Warning "Inno Setup compiler returned exit code $LASTEXITCODE"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Inno Setup compiler failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE
+        }
+
+        Write-Host "Installer package created successfully in .\dist\" -ForegroundColor Green
+        Get-ChildItem -Path $distDir -Filter "*.exe" | ForEach-Object {
+            Write-Host " -> $($_.FullName) ($([math]::Round($_.Length / 1MB, 2)) MB)" -ForegroundColor Cyan
         }
     } else {
         Write-Warning "Inno Setup 6 (ISCC.exe) was not found on this machine."
