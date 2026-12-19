@@ -21,6 +21,7 @@ namespace FtpSysPro.Core.Engine
         public string ZipPassword { get; set; } = string.Empty;
         public string SelectedSubFolder { get; set; } = string.Empty;
         public List<string> SelectedSubFolders { get; set; } = new List<string>();
+        public List<string> SelectedFiles { get; set; } = new List<string>();
 
         public List<string> GetAllSubFolderFilters()
         {
@@ -49,7 +50,7 @@ namespace FtpSysPro.Core.Engine
         public List<string> Errors { get; set; } = new List<string>();
     }
 
-    public class RestoreEngine
+    public partial class RestoreEngine
     {
         private static readonly Regex DirSetPattern = new Regex(
             @"^(.*?)(?:_|^)(\d{8}_\d{6})(?:_\d+)?_(FULL|INCR)$",
@@ -113,6 +114,7 @@ namespace FtpSysPro.Core.Engine
                     var d = discovered[i];
                     if (localSets.TryGetValue(d.BackupSetId, out var local))
                     {
+                        local.HasStoredFileCatalog = true;
                         local.RelativeLocation = d.RelativeLocation;
                         if (string.IsNullOrEmpty(local.ArchiveFileName) && !string.IsNullOrEmpty(d.ArchiveFileName))
                             local.ArchiveFileName = d.ArchiveFileName;
@@ -139,6 +141,9 @@ namespace FtpSysPro.Core.Engine
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
+                if (item.IsDirectory && item.Name.StartsWith(BackupEngine.StagingDirectoryPrefix, StringComparison.Ordinal))
+                    continue;
+
                 if (item.Name.EndsWith(".manifest.json", StringComparison.OrdinalIgnoreCase))
                 {
                     try
@@ -150,6 +155,7 @@ namespace FtpSysPro.Core.Engine
                             var m = JsonConvert.DeserializeObject<BackupSetManifest>(json);
                             if (m != null && !list.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
                             {
+                                m.HasStoredFileCatalog = true;
                                 m.RelativeLocation = remotePath ?? string.Empty;
                                 if (string.IsNullOrEmpty(m.ArchiveFileName) && m.IsCompressed)
                                     m.ArchiveFileName = $"{m.BackupSetId}.zip";
@@ -175,8 +181,10 @@ namespace FtpSysPro.Core.Engine
                             {
                                 var json = await reader.ReadToEndAsync();
                                 var m = JsonConvert.DeserializeObject<BackupSetManifest>(json);
-                                if (m != null && !list.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
+                                if (m != null && string.Equals(m.BackupSetId, item.Name, StringComparison.OrdinalIgnoreCase)
+                                    && !list.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
                                 {
+                                    m.HasStoredFileCatalog = true;
                                     m.RelativeLocation = remotePath ?? string.Empty;
                                     list.Add(m);
                                     loaded = true;
@@ -248,7 +256,8 @@ namespace FtpSysPro.Core.Engine
             // Check one level of job subdirectories when scanning root
             if (string.IsNullOrEmpty(remotePath))
             {
-                foreach (var dir in items.Where(i => i.IsDirectory && !DirSetPattern.IsMatch(i.Name)))
+                foreach (var dir in items.Where(i => i.IsDirectory && !DirSetPattern.IsMatch(i.Name)
+                    && !i.Name.StartsWith(BackupEngine.StagingDirectoryPrefix, StringComparison.Ordinal)))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     await ScanDestinationForBackupSetsAsync(destination, dir.Name, job, list, cancellationToken);
@@ -330,7 +339,7 @@ namespace FtpSysPro.Core.Engine
             }
 
             var canonicalTargetDir = Path.GetFullPath(options.TargetDirectory);
-            if (!Directory.Exists(canonicalTargetDir))
+            if ((options.SelectedFiles?.Count ?? 0) == 0 && !Directory.Exists(canonicalTargetDir))
             {
                 Directory.CreateDirectory(canonicalTargetDir);
             }
@@ -349,6 +358,12 @@ namespace FtpSysPro.Core.Engine
                     result.Message = $"Backup set '{targetBackupSetId}' not found";
                     result.Errors.Add(result.Message);
                     return result;
+                }
+
+                if (options.SelectedFiles?.Count > 0)
+                {
+                    return await RestoreSelectedZipFilesAsync(destination, remoteRoot, allSets, targetSet,
+                        options, defaultPassword, canonicalTargetDir, tempDir, progress, cancellationToken);
                 }
 
                 // Restrict candidate sets strictly to the same job folder & job name prefix so root scans NEVER mix different jobs
@@ -401,6 +416,10 @@ namespace FtpSysPro.Core.Engine
                 }
 
                 var activeFilters = options.GetAllSubFolderFilters();
+                // Incremental sets may replace files written earlier in this restore.
+                var restoredPaths = !options.OverwriteExisting && chain.Count > 1
+                    ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    : null;
                 int setIndex = 0;
 
                 foreach (var set in chain)
@@ -471,7 +490,8 @@ namespace FtpSysPro.Core.Engine
                             null,
                             cancellationToken,
                             activeFilters.Count == 0 ? options.SelectedSubFolder : null,
-                            activeFilters);
+                            activeFilters,
+                            restoredPaths);
 
                         result.RestoredFiles += extractStats.FilesExtracted;
                         result.RestoredBytes += extractStats.BytesExtracted;
@@ -516,7 +536,8 @@ namespace FtpSysPro.Core.Engine
                                 var localFile = EnsureWithinTargetDirectory(canonicalTargetDir, f.RelativePath);
                                 var remoteFile = $"{remoteDir}/{f.RelativePath.Replace('\\', '/')}";
 
-                                if (File.Exists(localFile) && !options.OverwriteExisting)
+                                if (!options.OverwriteExisting && File.Exists(localFile)
+                                    && restoredPaths?.Contains(localFile) != true)
                                     continue;
 
                                 await RetryHelper.ExecuteWithRetryAsync(
@@ -526,6 +547,7 @@ namespace FtpSysPro.Core.Engine
                                     null,
                                     cancellationToken);
 
+                                restoredPaths?.Add(localFile);
                                 result.RestoredFiles++;
                                 result.RestoredBytes += f.SizeBytes;
                             }
@@ -540,7 +562,8 @@ namespace FtpSysPro.Core.Engine
                                 options.OverwriteExisting,
                                 cancellationToken,
                                 activeFilters,
-                                result);
+                                result,
+                                restoredPaths);
                         }
                     }
 
@@ -553,9 +576,14 @@ namespace FtpSysPro.Core.Engine
                                 continue;
 
                             var deletedFull = EnsureWithinTargetDirectory(canonicalTargetDir, deletedRel);
-                            if (File.Exists(deletedFull))
+                            if (File.Exists(deletedFull) && (options.OverwriteExisting || restoredPaths?.Contains(deletedFull) == true))
                             {
-                                try { File.Delete(deletedFull); } catch { }
+                                try
+                                {
+                                    File.Delete(deletedFull);
+                                    restoredPaths?.Remove(deletedFull);
+                                }
+                                catch { }
                             }
                         }
                     }
@@ -686,7 +714,8 @@ namespace FtpSysPro.Core.Engine
             bool overwriteExisting,
             CancellationToken cancellationToken,
             List<string> subFolderFilters,
-            RestoreResult result)
+            RestoreResult result,
+            HashSet<string> restoredPaths)
         {
             var currentRemote = string.IsNullOrEmpty(relativePath) ? remoteBaseDir : $"{remoteBaseDir}/{relativePath}";
             var items = await destination.ListAsync(currentRemote, cancellationToken);
@@ -730,7 +759,8 @@ namespace FtpSysPro.Core.Engine
                         overwriteExisting,
                         cancellationToken,
                         subFolderFilters,
-                        result);
+                        result,
+                        restoredPaths);
                 }
                 else
                 {
@@ -743,7 +773,7 @@ namespace FtpSysPro.Core.Engine
                     }
 
                     var localTarget = EnsureWithinTargetDirectory(targetDir, childRel.Replace('/', '\\'));
-                    if (File.Exists(localTarget) && !overwriteExisting)
+                    if (!overwriteExisting && File.Exists(localTarget) && restoredPaths?.Contains(localTarget) != true)
                         continue;
 
                     await RetryHelper.ExecuteWithRetryAsync(
@@ -753,6 +783,7 @@ namespace FtpSysPro.Core.Engine
                         null,
                         cancellationToken);
 
+                    restoredPaths?.Add(localTarget);
                     result.RestoredFiles++;
                     result.RestoredBytes += item.SizeBytes;
                 }

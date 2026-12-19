@@ -51,6 +51,7 @@ namespace FtpSysPro.Core.Models
 
     public class BackupSetManifest
     {
+        internal bool HasStoredFileCatalog { get; set; }
         public int ManifestVersion { get; set; } = 2;
         public string BackupSetId { get; set; } = string.Empty;
         public string JobId { get; set; } = string.Empty;

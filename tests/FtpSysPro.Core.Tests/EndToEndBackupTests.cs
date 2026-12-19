@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using FtpSysPro.Core.Config;
 using FtpSysPro.Core.Engine;
@@ -132,6 +133,93 @@ namespace FtpSysPro.Core.Tests
         }
 
         [Fact]
+        public async Task CancelledFolderBackupAfterAnUpload_PreservesOnlyCompleteRestorePoints()
+        {
+            File.WriteAllText(Path.Combine(_sourceDir, "a.txt"), "first file");
+            File.WriteAllText(Path.Combine(_sourceDir, "b.txt"), "second file");
+            var job = new BackupJob
+            {
+                Name = "CancelledFolderBackup",
+                SourceDirectories = { _sourceDir },
+                Destination = new DestinationConfig { LocalPath = _destDir },
+                Integrity = new IntegrityOptions { EnableVss = false },
+                Retention = new RetentionPolicy { Type = RetentionType.KeepAll }
+            };
+            var engine = new BackupEngine(_configStore);
+            var completed = await engine.ExecuteBackupAsync(job, BackupType.Full);
+            Assert.Equal(JobExecutionStatus.Success, completed.Status);
+
+            using (var cancellation = new CancellationTokenSource())
+            {
+                var progress = new BackupProgress(value =>
+                {
+                    if (value.CurrentPhase == "Uploading" && value.ProcessedFiles == 2)
+                        cancellation.Cancel();
+                });
+                var cancelled = await engine.ExecuteBackupAsync(job, BackupType.Full, progress, cancellation.Token);
+                Assert.Equal(JobExecutionStatus.Cancelled, cancelled.Status);
+            }
+
+            var jobDirectory = Path.Combine(_destDir, job.Name);
+            Assert.Equal(Path.Combine(jobDirectory, completed.BackupSetName),
+                Assert.Single(Directory.GetDirectories(jobDirectory)));
+
+            // Simulate staging left by an abrupt process exit. Backup-like user files are still private.
+            var staleStaging = Path.Combine(jobDirectory, ".ftpsyspro-incomplete-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(staleStaging);
+            File.WriteAllText(Path.Combine(staleStaging, "nested_20261219_120000_FULL.zip"), "source content");
+
+            var restore = new RestoreEngine(_configStore);
+            var known = Assert.Single(await restore.ListAvailableBackupSetsAsync(job));
+            Assert.Equal(completed.BackupSetName, known.BackupSetId);
+            var scanned = Assert.Single(await restore.ListAvailableBackupSetsFromDestinationAsync(
+                new DestinationConfig { LocalPath = jobDirectory }));
+            Assert.Equal(known.BackupSetId, scanned.BackupSetId);
+            var result = await restore.RestoreToPointInTimeAsync(job, known.BackupSetId,
+                new RestoreOptions { TargetDirectory = _restoreDir });
+            Assert.True(result.Success, result.Message);
+            Assert.Equal("first file", File.ReadAllText(Path.Combine(_restoreDir, "a.txt")));
+            Assert.Equal("second file", File.ReadAllText(Path.Combine(_restoreDir, "b.txt")));
+        }
+
+        private sealed class BackupProgress : IProgress<JobProgressInfo>
+        {
+            private readonly Action<JobProgressInfo> _report;
+
+            public BackupProgress(Action<JobProgressInfo> report)
+            {
+                _report = report;
+            }
+
+            public void Report(JobProgressInfo value)
+            {
+                _report(value);
+            }
+        }
+
+        [Fact]
+        public async Task RestoreFromDestination_ReadsLegacyFolderManifest()
+        {
+            const string setId = "Legacy_20261218_120000_FULL";
+            var setDirectory = Path.Combine(_destDir, setId);
+            Directory.CreateDirectory(setDirectory);
+            File.WriteAllText(Path.Combine(setDirectory, "document.txt"), "legacy contents");
+            File.WriteAllText(Path.Combine(setDirectory, "manifest.json"),
+                "{\"ManifestVersion\":1,\"BackupSetId\":\"" + setId + "\",\"JobName\":\"Legacy\","
+                + "\"CreatedUtc\":\"2026-12-18T12:00:00Z\",\"Files\":[{\"RelativePath\":\"document.txt\"}]}");
+
+            var restore = new RestoreEngine(_configStore);
+            var destination = new DestinationConfig { LocalPath = _destDir };
+            var set = Assert.Single(await restore.ListAvailableBackupSetsFromDestinationAsync(destination));
+            Assert.Equal(1, set.ManifestVersion);
+            var result = await restore.RestoreFromDestinationToPointInTimeAsync(destination, "", setId,
+                new RestoreOptions { TargetDirectory = _restoreDir });
+            Assert.True(result.Success, result.Message);
+            Assert.Equal("legacy contents", File.ReadAllText(Path.Combine(_restoreDir, "document.txt")));
+            Assert.False(File.Exists(Path.Combine(_restoreDir, "manifest.json")));
+        }
+
+        [Fact]
         public async Task UncompressedFolderBackup_ThenRestore_RestoresDirectoryStructureCorrectly()
         {
             var uncompressedSource = Path.Combine(_tempRoot, "uncomp_source");
@@ -148,6 +236,8 @@ namespace FtpSysPro.Core.Tests
 
             File.WriteAllText(fileA, "Plain File A content");
             File.WriteAllText(fileB, "Nested File B content");
+            const string userManifest = "{\"description\":\"source application settings\"}";
+            File.WriteAllText(Path.Combine(uncompressedSource, "manifest.json"), userManifest);
 
             var job = new BackupJob
             {
@@ -176,11 +266,12 @@ namespace FtpSysPro.Core.Tests
             // 1. Run FULL uncompressed backup
             var fullResult = await engine.ExecuteBackupAsync(job, BackupType.Full);
             Assert.Equal(JobExecutionStatus.Success, fullResult.Status);
-            Assert.Equal(2, fullResult.BackedUpFiles);
+            Assert.Equal(3, fullResult.BackedUpFiles);
 
             // Check that files exist uncompressed in destination folder
             var jobFolder = Path.Combine(uncompressedDest, "DirectFolderJob");
             Assert.True(Directory.Exists(jobFolder));
+            Assert.Equal(userManifest, File.ReadAllText(Path.Combine(jobFolder, fullResult.BackupSetName, "manifest.json")));
 
             // 2. Modify fileA, add fileC deterministically
             var ts = DateTime.UtcNow;
@@ -221,6 +312,7 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal("Plain File A modified content", File.ReadAllText(restoredA));
             Assert.Equal("Nested File B content", File.ReadAllText(restoredB));
             Assert.Equal("File C content", File.ReadAllText(restoredC));
+            Assert.Equal(userManifest, File.ReadAllText(Path.Combine(uncompressedRestore, "manifest.json")));
         }
     }
 }

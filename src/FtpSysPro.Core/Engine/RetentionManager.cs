@@ -61,6 +61,9 @@ namespace FtpSysPro.Core.Engine
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
+                if (item.IsDirectory && item.Name.StartsWith(BackupEngine.StagingDirectoryPrefix, StringComparison.Ordinal))
+                    continue;
+
                 if (item.Name.EndsWith(".manifest.json", StringComparison.OrdinalIgnoreCase))
                 {
                     try
@@ -89,7 +92,8 @@ namespace FtpSysPro.Core.Engine
                             {
                                 var json = await reader.ReadToEndAsync();
                                 var m = JsonConvert.DeserializeObject<BackupSetManifest>(json);
-                                if (m != null && !manifests.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
+                                if (m != null && string.Equals(m.BackupSetId, item.Name, StringComparison.OrdinalIgnoreCase)
+                                    && !manifests.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
                                 {
                                     manifests.Add(m);
                                     loaded = true;

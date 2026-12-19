@@ -148,6 +148,21 @@ namespace FtpSysPro.Core.Compression
             string subFolderFilter = null,
             IEnumerable<string> subFolderFilters = null)
         {
+            return ExtractZipArchiveWithStats(zipPath, targetDirectory, password, overwriteExisting, progress,
+                cancellationToken, subFolderFilter, subFolderFilters, null);
+        }
+
+        internal static ZipExtractResult ExtractZipArchiveWithStats(
+            string zipPath,
+            string targetDirectory,
+            string password,
+            bool overwriteExisting,
+            IProgress<long> progress,
+            CancellationToken cancellationToken,
+            string subFolderFilter,
+            IEnumerable<string> subFolderFilters,
+            ISet<string> restoredPaths)
+        {
             var stats = new ZipExtractResult();
 
             if (!File.Exists(zipPath))
@@ -230,7 +245,7 @@ namespace FtpSysPro.Core.Compression
                         throw new InvalidOperationException($"Zip Slip detected in entry '{entry.Name}'");
                     }
 
-                    if (File.Exists(fullDestPath) && !overwriteExisting)
+                    if (!overwriteExisting && File.Exists(fullDestPath) && restoredPaths?.Contains(fullDestPath) != true)
                         continue;
 
                     var entryDir = Path.GetDirectoryName(fullDestPath);
@@ -258,6 +273,7 @@ namespace FtpSysPro.Core.Compression
                         }
                     }
 
+                    restoredPaths?.Add(fullDestPath);
                     stats.FilesExtracted++;
                     stats.BytesExtracted = totalExtracted;
 

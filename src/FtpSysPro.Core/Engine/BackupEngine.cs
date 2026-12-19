@@ -14,6 +14,7 @@ namespace FtpSysPro.Core.Engine
 {
     public class BackupEngine
     {
+        internal const string StagingDirectoryPrefix = ".ftpsyspro-incomplete-";
         private readonly ConfigStore _configStore;
         private readonly Func<DestinationConfig, IDestination> _destinationFactory;
 
@@ -76,6 +77,7 @@ namespace FtpSysPro.Core.Engine
 
             IDestination destination = null;
             string tempDirForRun = null;
+            string stagingRemoteDir = null;
             VssSnapshotContext vssContext = null;
 
             try
@@ -283,11 +285,13 @@ namespace FtpSysPro.Core.Engine
                 }
                 else
                 {
+                    // A folder with the final set name is discoverable even without a catalog manifest.
+                    stagingRemoteDir = $"{jobRemoteRoot}/{StagingDirectoryPrefix}{Guid.NewGuid():N}";
                     await ExecuteUncompressedBackupAsync(
                         job.Name,
                         filesToBackup,
                         destination,
-                        setRemoteDir,
+                        stagingRemoteDir,
                         manifest,
                         result.Warnings,
                         progressInfo,
@@ -327,19 +331,19 @@ namespace FtpSysPro.Core.Engine
                 progressInfo.CurrentPhase = "Finalizing";
                 ReportProgress(progress, progressInfo, stopwatch);
 
-                _configStore.SaveLocalManifest(manifest);
-
-                // Clean up any legacy manifest.json files if present
-                try
+                if (stagingRemoteDir != null)
                 {
-                    var legacyRoot = $"{jobRemoteRoot}/{backupSetName}.manifest.json";
-                    if (await destination.FileExistsAsync(legacyRoot, cancellationToken))
-                        await destination.DeleteFileAsync(legacyRoot, cancellationToken);
-                    var legacyInner = $"{setRemoteDir}/manifest.json";
-                    if (await destination.FileExistsAsync(legacyInner, cancellationToken))
-                        await destination.DeleteFileAsync(legacyInner, cancellationToken);
+                    if (await destination.DirectoryExistsAsync(setRemoteDir, cancellationToken)
+                        || await destination.FileExistsAsync(setRemoteDir, cancellationToken))
+                    {
+                        throw new IOException($"Backup set already exists: '{setRemoteDir}'.");
+                    }
+                    // Finish publication and commit the manifest if cancellation arrives during the rename.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await destination.RenameAsync(stagingRemoteDir, setRemoteDir, CancellationToken.None);
+                    stagingRemoteDir = null;
                 }
-                catch { }
+                _configStore.SaveLocalManifest(manifest);
 
                 result.ManifestPathOnDestination = string.Empty;
 
@@ -383,6 +387,17 @@ namespace FtpSysPro.Core.Engine
             finally
             {
                 result.EndTimeUtc = DateTime.UtcNow;
+                if (stagingRemoteDir != null)
+                {
+                    try
+                    {
+                        await destination.DeleteDirectoryAsync(stagingRemoteDir, true, CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        result.Warnings.Add($"Unable to remove incomplete backup '{stagingRemoteDir}': {ex.Message}");
+                    }
+                }
                 result.WarningCount = result.Warnings.Count;
                 result.ErrorCount = result.Errors.Count;
                 destination?.Dispose();

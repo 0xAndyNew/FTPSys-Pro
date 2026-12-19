@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using FtpSysPro.Core.Compression;
 using FtpSysPro.Core.Config;
@@ -31,6 +33,128 @@ namespace FtpSysPro.Core.Tests
                     Directory.Delete(_tempDir, true);
             }
             catch { }
+        }
+
+        [Fact]
+        public async Task ZipSelection_UsesLatestFileAtPointAndLeavesOtherFilesAlone()
+        {
+            var source = Directory.CreateDirectory(Path.Combine(_tempDir, "source")).FullName;
+            var repository = Directory.CreateDirectory(Path.Combine(_tempDir, "repository")).FullName;
+            var destination = Directory.CreateDirectory(Path.Combine(_tempDir, "restored")).FullName;
+            File.WriteAllText(Path.Combine(source, "keep.txt"), "old");
+            File.WriteAllText(Path.Combine(source, "deleted.txt"), "deleted");
+            File.WriteAllText(Path.Combine(source, "existing.txt"), "source value");
+            Directory.CreateDirectory(Path.Combine(source, "nested"));
+            File.WriteAllText(Path.Combine(source, "nested", "file.txt"), "nested value");
+            var job = new BackupJob
+            {
+                Name = "zip-selection",
+                SourceDirectories = { source },
+                Destination = new DestinationConfig { LocalPath = repository },
+                Compression = new CompressionOptions { Enabled = true },
+                Integrity = new IntegrityOptions { EnableVss = false },
+                Retention = new RetentionPolicy { Type = RetentionType.KeepAll }
+            };
+            var backup = new BackupEngine(_configStore);
+            Assert.Equal(JobExecutionStatus.Success, (await backup.ExecuteBackupAsync(job, BackupType.Full)).Status);
+            File.WriteAllText(Path.Combine(source, "keep.txt"), "new version");
+            File.Delete(Path.Combine(source, "deleted.txt"));
+            var incremental = await backup.ExecuteBackupAsync(job, BackupType.Incremental);
+            Assert.Equal(JobExecutionStatus.Success, incremental.Status);
+
+            var engine = new RestoreEngine(_configStore);
+            using (var preview = await engine.PreviewZipAsync(job.Destination, job.Name, incremental.BackupSetName, job))
+                Assert.Equal(new[] { "existing.txt", "keep.txt", "nested/file.txt" },
+                    preview.Files.Select(f => f.RelativePath.Replace('\\', '/')).OrderBy(path => path));
+
+            File.WriteAllText(Path.Combine(destination, "existing.txt"), "preserve");
+            File.WriteAllText(Path.Combine(destination, "deleted.txt"), "unrelated destination file");
+            var result = await engine.RestoreToPointInTimeAsync(job, incremental.BackupSetName, new RestoreOptions
+            {
+                TargetDirectory = destination,
+                OverwriteExisting = false,
+                SelectedFiles = { "keep.txt", "existing.txt" }
+            });
+            Assert.True(result.Success, result.Message);
+            Assert.Equal(1, result.RestoredFiles);
+            Assert.Equal("new version", File.ReadAllText(Path.Combine(destination, "keep.txt")));
+            Assert.Equal("preserve", File.ReadAllText(Path.Combine(destination, "existing.txt")));
+            Assert.Equal("unrelated destination file", File.ReadAllText(Path.Combine(destination, "deleted.txt")));
+            Assert.False(Directory.Exists(Path.Combine(destination, "nested")));
+
+            var withoutCatalog = new RestoreEngine(new ConfigStore(Path.Combine(_tempDir, "fresh-catalog")));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => withoutCatalog.PreviewZipAsync(
+                job.Destination, job.Name, incremental.BackupSetName));
+        }
+
+        [Fact]
+        public async Task FullZipSelection_WithoutJobReusesPreviewAndExtractsOnlySelectedEntry()
+        {
+            var repository = Directory.CreateDirectory(Path.Combine(_tempDir, "archives")).FullName;
+            var source = Directory.CreateDirectory(Path.Combine(_tempDir, "archive-source")).FullName;
+            const string setId = "Detached_20261219_120000_FULL";
+            const string password = "test-archive-password";
+            var archivePath = Path.Combine(repository, setId + ".zip");
+            var kept = Path.Combine(source, "kept.txt");
+            var skipped = Path.Combine(source, "skipped.txt");
+            File.WriteAllText(kept, "file A");
+            File.WriteAllText(skipped, "file B");
+            ZipArchiveHelper.CreateZipArchive(archivePath, new List<ScannedFile>
+            {
+                new ScannedFile { FullPath = kept, RelativePath = "nested/kept.txt", SizeBytes = 6 },
+                new ScannedFile { FullPath = skipped, RelativePath = "skipped.txt", SizeBytes = 6 }
+            }, 5, password);
+
+            var engine = new RestoreEngine(_configStore);
+            var destination = new DestinationConfig { LocalPath = repository };
+            var output = Path.Combine(_tempDir, "output");
+            using (var preview = await engine.PreviewZipAsync(destination, "", setId))
+            {
+                Assert.True(preview.HasCachedArchive);
+                Assert.Equal(2, preview.Files.Count);
+                File.Delete(archivePath);
+                var options = new RestoreOptions { TargetDirectory = output, ZipPassword = "wrong-password",
+                    SelectedFiles = { "nested/kept.txt" } };
+                await Assert.ThrowsAnyAsync<Exception>(() => engine.RestoreCachedZipAsync(preview, options));
+                Assert.False(File.Exists(Path.Combine(output, "nested", "kept.txt")));
+                Assert.Empty(Directory.EnumerateFiles(output, "*", SearchOption.AllDirectories));
+
+                options.ZipPassword = password;
+                options.OverwriteExisting = true;
+                File.WriteAllText(Path.Combine(output, "nested", "kept.txt"), "previous content");
+                var result = await engine.RestoreCachedZipAsync(preview, options);
+                Assert.True(result.Success);
+                Assert.Equal(1, result.RestoredFiles);
+                Assert.Equal("file A", File.ReadAllText(Path.Combine(output, "nested", "kept.txt")));
+                Assert.False(File.Exists(Path.Combine(output, "skipped.txt")));
+
+                var cancelledOutput = Path.Combine(_tempDir, "cancelled-output");
+                using (var cancellation = new CancellationTokenSource())
+                {
+                    var cancelled = new RestoreOptions { TargetDirectory = cancelledOutput,
+                        ZipPassword = password, SelectedFiles = { "nested/kept.txt", "skipped.txt" } };
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => engine.RestoreCachedZipAsync(
+                        preview, cancelled, new CancelRestoreProgress(cancellation), cancellation.Token));
+                    Assert.Equal("file A", File.ReadAllText(Path.Combine(cancelledOutput, "nested", "kept.txt")));
+                    Assert.Single(Directory.EnumerateFiles(cancelledOutput, "*", SearchOption.AllDirectories));
+                }
+            }
+            Assert.Empty(Directory.GetDirectories(_configStore.TempDirectory, "restore_preview_*"));
+        }
+
+        private sealed class CancelRestoreProgress : IProgress<JobProgressInfo>
+        {
+            private readonly CancellationTokenSource _cancellation;
+
+            public CancelRestoreProgress(CancellationTokenSource cancellation)
+            {
+                _cancellation = cancellation;
+            }
+
+            public void Report(JobProgressInfo value)
+            {
+                _cancellation.Cancel();
+            }
         }
 
         [Fact]
@@ -72,8 +196,10 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal(BackupType.Full, sets[2].BackupType);
         }
 
-        [Fact]
-        public async Task RestoreFromDestination_ReconstructsIncrementalChainAndRestoresData()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task RestoreFromDestination_ReconstructsIncrementalChainAndRestoresData(bool overwriteExisting)
         {
             // Arrange
             var backupDir = Path.Combine(_tempDir, "BackupRepoChain");
@@ -102,7 +228,7 @@ namespace FtpSysPro.Core.Tests
             var options = new RestoreOptions
             {
                 TargetDirectory = targetRestoreDir,
-                OverwriteExisting = true
+                OverwriteExisting = overwriteExisting
             };
 
             // Act: Restore to Incr 1 point
@@ -120,6 +246,48 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal("Incr 1 Data", File.ReadAllText(Path.Combine(targetRestoreDir, "incr.txt")));
             // overwrite.txt should contain updated version from Incremental
             Assert.Equal("Updated Incremental Version", File.ReadAllText(Path.Combine(targetRestoreDir, "overwrite.txt")));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RestoreIncremental_WithoutOverwrite_AppliesChangesAndPreservesExistingTargetFiles(bool zip)
+        {
+            var source = Directory.CreateDirectory(Path.Combine(_tempDir, "source")).FullName;
+            var repository = Directory.CreateDirectory(Path.Combine(_tempDir, "repository")).FullName;
+            var target = Directory.CreateDirectory(Path.Combine(_tempDir, "restored")).FullName;
+            foreach (var name in new[] { "updated.txt", "preserved-update.txt", "removed.txt", "preserved-delete.txt" })
+                File.WriteAllText(Path.Combine(source, name), "Original");
+
+            var job = new BackupJob
+            {
+                Name = "NoOverwrite",
+                SourceDirectories = { source },
+                Destination = new DestinationConfig { LocalPath = repository },
+                Compression = new CompressionOptions { Enabled = zip },
+                Integrity = new IntegrityOptions { EnableVss = false },
+                Retention = new RetentionPolicy { Type = RetentionType.KeepAll }
+            };
+            var backup = new BackupEngine(_configStore);
+            Assert.Equal(JobExecutionStatus.Success, (await backup.ExecuteBackupAsync(job, BackupType.Full)).Status);
+            File.WriteAllText(Path.Combine(source, "updated.txt"), "Updated from backup");
+            File.WriteAllText(Path.Combine(source, "preserved-update.txt"), "New source contents");
+            File.Delete(Path.Combine(source, "removed.txt"));
+            File.Delete(Path.Combine(source, "preserved-delete.txt"));
+            var incremental = await backup.ExecuteBackupAsync(job, BackupType.Incremental);
+            Assert.Equal(JobExecutionStatus.Success, incremental.Status);
+            Assert.Equal(2, incremental.BackedUpFiles);
+            Assert.Equal(2, incremental.DeletedFiles);
+
+            File.WriteAllText(Path.Combine(target, "preserved-update.txt"), "Existing target file");
+            File.WriteAllText(Path.Combine(target, "preserved-delete.txt"), "Existing target file");
+            var result = await new RestoreEngine(_configStore).RestoreToPointInTimeAsync(
+                job, incremental.BackupSetName, new RestoreOptions { TargetDirectory = target, OverwriteExisting = false });
+            Assert.True(result.Success, result.Message);
+            Assert.Equal("Updated from backup", File.ReadAllText(Path.Combine(target, "updated.txt")));
+            Assert.False(File.Exists(Path.Combine(target, "removed.txt")));
+            Assert.Equal("Existing target file", File.ReadAllText(Path.Combine(target, "preserved-update.txt")));
+            Assert.Equal("Existing target file", File.ReadAllText(Path.Combine(target, "preserved-delete.txt")));
         }
 
         [Fact]

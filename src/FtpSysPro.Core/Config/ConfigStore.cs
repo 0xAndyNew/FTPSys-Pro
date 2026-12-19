@@ -1026,5 +1026,11 @@ namespace FtpSysPro.Core.Config
 
             return cleaned;
         }
+
+        internal static bool IsWindowsReservedName(string name)
+        {
+            int extensionStart = name.IndexOf('.');
+            return WindowsReservedNames.Contains(extensionStart < 0 ? name : name.Substring(0, extensionStart).TrimEnd(' '));
+        }
     }
 }
