@@ -27,7 +27,7 @@ namespace FtpSysPro.Core.Resources
             get
             {
                 var v = Assembly.GetExecutingAssembly().GetName().Version;
-                return v != null ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.3.0";
+                return v != null ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.3.1";
             }
         }
         public static string AppName => IsVi ? "FTPSys Pro - Sao lưu Dữ liệu Doanh nghiệp" : "FTPSys Pro - Enterprise Backup & Recovery";

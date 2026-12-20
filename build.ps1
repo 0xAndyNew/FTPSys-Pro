@@ -23,7 +23,7 @@ Write-Host "==========================================" -ForegroundColor Cyan
 
 # Read version from Directory.Build.props (single source of truth)
 $propsPath = Join-Path $ScriptDir "Directory.Build.props"
-$appVersion = "1.3.0"
+$appVersion = "1.3.1"
 if (Test-Path $propsPath) {
     [xml]$propsXml = Get-Content $propsPath -Raw
     $verNode = $propsXml.Project.PropertyGroup.Version | Select-Object -First 1

@@ -48,7 +48,7 @@ Hai thành phần giao tiếp an toàn qua giao thức **Named Pipe IPC (`\\.\pi
 ## 2. Cài đặt và Khởi động hệ thống
 
 ### Cài đặt qua bộ cài đặt Setup (.exe)
-1. Tải bộ cài đặt mới nhất `FTPSys_Pro_Setup_v1.3.0.exe` từ thư mục `dist/` hoặc trang [Releases của GitHub](https://github.com/0xAndyNew/FTPSys-Pro/releases).
+1. Tải bộ cài đặt mới nhất `FTPSys_Pro_Setup_v1.3.1.exe` từ thư mục `dist/` hoặc trang [Releases của GitHub](https://github.com/0xAndyNew/FTPSys-Pro/releases).
 2. Nhấp chuột phải vào file cài đặt và chọn **Run as administrator**.
 3. Thực hiện theo hướng dẫn trên màn hình. Trình cài đặt sẽ tự động:
    - Cài đặt các tệp thực thi vào thư mục hệ thống `C:\Program Files\FTPSys Pro\`.
@@ -208,7 +208,7 @@ Nhấn nút **Hoàn tất (Finish)** để lưu Job và đồng bộ tức thì 
 
 ---
 
-## 6. Quy trình Phục hồi dữ liệu Đa nguồn & Chọn lọc (Data Restoration Wizard - v1.2.6)
+## 6. Quy trình phục hồi dữ liệu đa nguồn và chọn lọc (Data Restoration Wizard)
 
 Khi xảy ra sự cố mất mát dữ liệu, lỗi phần cứng hoặc cần trích xuất tệp sao lưu:
 
@@ -222,14 +222,15 @@ Khi xảy ra sự cố mất mát dữ liệu, lỗi phần cứng hoặc cần 
    - Bảng danh sách hiển thị rõ ràng: *Thời điểm tạo (UTC), Chế độ (Full/Incremental), Mã điểm phục hồi, Số tệp, Dung lượng, Định dạng (ZIP / Raw)*.
 4. Chọn điểm phục hồi bạn muốn khôi phục về (Ví dụ: một mốc sao lưu Incremental).
 5. Chỉ định **Thư mục đích nhận dữ liệu phục hồi (Target Directory)**: Có thể khôi phục về thư mục ban đầu hoặc một thư mục độc lập mới.
-6. **Tuỳ chọn Khôi phục chọn lọc thư mục con (Selective Folder Restore)**:
-   - Tích chọn *Chỉ khôi phục thư mục con cụ thể*.
-   - Nhập tên thư mục con cần lấy (Ví dụ: `Accounting` hoặc `DuAn_A`). Hệ thống sẽ chỉ trích xuất đúng thư mục đó thay vì khôi phục toàn bộ.
+6. **Chọn phạm vi khôi phục**.
+   - Để khôi phục toàn bộ, giữ ô chọn lọc ở trạng thái bỏ tích.
+   - Với bản sao lưu Raw, tích **Chỉ khôi phục tệp và thư mục đã chọn**, sau đó chọn các tệp hoặc thư mục cần lấy trong cây. Tệp ở thư mục gốc hiển thị cùng cấp với các thư mục.
+   - Với bản sao lưu ZIP, tích **Chỉ khôi phục các tệp đã chọn trong ZIP** rồi chọn tệp trong danh sách.
 7. Tùy chọn: Tích chọn **Ghi đè tệp nếu đã tồn tại ở thư mục đích (Overwrite existing files)**.
 8. Nếu bản sao lưu có mã hóa AES-256, nhập mật khẩu giải mã.
-9. Nhấn nút **Bắt đầu phục hồi**:
+9. Nhấn **Khôi phục toàn bộ** hoặc **Khôi phục mục đã chọn** theo phạm vi đã thiết lập.
    - Hệ thống tự động truy vết chuỗi sao lưu từ điểm Full cơ sở xuyên suốt các điểm Incremental liên tiếp đến thời điểm chọn (`Full -> Incr 1 -> Incr 2 -> ... -> Điểm đã chọn`).
-   - Tải và tái tạo nguyên vẹn 100% dữ liệu gốc về thư mục đích.
+   - Hệ thống khôi phục dữ liệu thuộc phạm vi đã chọn vào thư mục đích.
 
 ---
 

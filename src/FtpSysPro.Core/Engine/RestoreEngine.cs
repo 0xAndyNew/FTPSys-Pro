@@ -34,9 +34,9 @@ namespace FtpSysPro.Core.Engine
             else if (!string.IsNullOrWhiteSpace(SelectedSubFolder))
             {
                 var parts = SelectedSubFolder.Split(new[] { '\r', '\n', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
-                list.AddRange(parts.Where(x => !string.IsNullOrWhiteSpace(x)));
+                list.AddRange(parts.Select(x => x.Trim()).Where(x => !string.IsNullOrWhiteSpace(x)));
             }
-            return list.Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return list.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
     }
 
@@ -362,58 +362,16 @@ namespace FtpSysPro.Core.Engine
 
                 if (options.SelectedFiles?.Count > 0)
                 {
-                    return await RestoreSelectedZipFilesAsync(destination, remoteRoot, allSets, targetSet,
-                        options, defaultPassword, canonicalTargetDir, tempDir, progress, cancellationToken);
+                    if (targetSet.IsCompressed)
+                        return await RestoreSelectedZipFilesAsync(destination, remoteRoot, allSets, targetSet,
+                            options, defaultPassword, canonicalTargetDir, tempDir, progress, cancellationToken);
+
+                    var rawChain = ResolveRestoreChain(allSets, targetSet, result.Warnings);
+                    return await RestoreSelectedRawFilesAsync(destination, remoteRoot, rawChain, options, defaultPassword,
+                        canonicalTargetDir, tempDir, result, progress, cancellationToken);
                 }
 
-                // Restrict candidate sets strictly to the same job folder & job name prefix so root scans NEVER mix different jobs
-                var sameJobSets = FilterSetsForSameJob(allSets, targetSet);
-
-                List<BackupSetManifest> chain;
-                if (targetSet.BackupType == BackupType.Full)
-                {
-                    chain = new List<BackupSetManifest> { targetSet };
-                }
-                else
-                {
-                    var baseFullId = targetSet.BaseFullBackupSetId;
-                    if (!string.IsNullOrEmpty(baseFullId) &&
-                        sameJobSets.Any(s => s.BackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        chain = sameJobSets
-                            .Where(s => (s.BackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase) ||
-                                         s.BaseFullBackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase))
-                                        && s.CreatedUtc <= targetSet.CreatedUtc)
-                            .OrderBy(s => s.CreatedUtc)
-                            .ThenBy(s => s.BackupType == BackupType.Full ? 0 : 1)
-                            .ToList();
-                    }
-                    else
-                    {
-                        // Reconstruct chain chronologically within the SAME job only
-                        var baseFullSet = sameJobSets
-                            .Where(s => s.BackupType == BackupType.Full && s.CreatedUtc <= targetSet.CreatedUtc)
-                            .OrderByDescending(s => s.CreatedUtc)
-                            .FirstOrDefault();
-
-                        if (baseFullSet != null)
-                        {
-                            chain = sameJobSets
-                                .Where(s => s.CreatedUtc >= baseFullSet.CreatedUtc && s.CreatedUtc <= targetSet.CreatedUtc)
-                                .OrderBy(s => s.CreatedUtc)
-                                .ThenBy(s => s.BackupType == BackupType.Full ? 0 : 1)
-                                .ToList();
-                        }
-                        else
-                        {
-                            result.Warnings.Add($"Base Full backup for '{targetSet.BackupSetId}' was not found; restoring available incremental set(s) only.");
-                            chain = sameJobSets
-                                .Where(s => s.CreatedUtc <= targetSet.CreatedUtc)
-                                .OrderBy(s => s.CreatedUtc)
-                                .ToList();
-                        }
-                    }
-                }
+                var chain = ResolveRestoreChain(allSets, targetSet, result.Warnings);
 
                 var activeFilters = options.GetAllSubFolderFilters();
                 // Incremental sets may replace files written earlier in this restore.
@@ -500,29 +458,7 @@ namespace FtpSysPro.Core.Engine
                     }
                     else
                     {
-                        var candidateDirs = new List<string>();
-                        if (!string.IsNullOrEmpty(set.RelativeLocation))
-                        {
-                            candidateDirs.Add(string.IsNullOrEmpty(remoteRoot)
-                                ? $"{set.RelativeLocation}/{set.BackupSetId}"
-                                : $"{remoteRoot}/{set.RelativeLocation}/{set.BackupSetId}");
-                        }
-                        if (!string.IsNullOrEmpty(remoteRoot))
-                        {
-                            candidateDirs.Add($"{remoteRoot}/{set.BackupSetId}");
-                        }
-                        candidateDirs.Add(set.BackupSetId);
-
-                        string remoteDir = null;
-                        foreach (var dir in candidateDirs)
-                        {
-                            if (await destination.DirectoryExistsAsync(dir, cancellationToken))
-                            {
-                                remoteDir = dir;
-                                break;
-                            }
-                        }
-                        if (remoteDir == null) remoteDir = candidateDirs[0];
+                        var remoteDir = GetRawSetDirectory(set);
 
                         if (set.Files != null && set.Files.Count > 0)
                         {
@@ -634,6 +570,35 @@ namespace FtpSysPro.Core.Engine
             }
 
             return result;
+        }
+
+        private static List<BackupSetManifest> ResolveRestoreChain(List<BackupSetManifest> allSets,
+            BackupSetManifest targetSet, List<string> warnings = null)
+        {
+            if (targetSet.BackupType == BackupType.Full)
+                return new List<BackupSetManifest> { targetSet };
+
+            var sameJobSets = FilterSetsForSameJob(allSets, targetSet);
+            var baseFullId = targetSet.BaseFullBackupSetId;
+            var candidates = sameJobSets.Where(s => s.CreatedUtc <= targetSet.CreatedUtc);
+            if (!string.IsNullOrEmpty(baseFullId) &&
+                sameJobSets.Any(s => s.BackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase)))
+            {
+                candidates = candidates.Where(s => s.BackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase)
+                    || s.BaseFullBackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase));
+            }
+            else
+            {
+                var baseFull = candidates.Where(s => s.BackupType == BackupType.Full)
+                    .OrderByDescending(s => s.CreatedUtc).FirstOrDefault();
+                if (baseFull != null)
+                    candidates = candidates.Where(s => s.CreatedUtc >= baseFull.CreatedUtc);
+                else
+                    warnings?.Add($"Base Full backup for '{targetSet.BackupSetId}' was not found; restoring available incremental set(s) only.");
+            }
+
+            return candidates.OrderBy(s => s.CreatedUtc)
+                .ThenBy(s => s.BackupType == BackupType.Full ? 0 : 1).ToList();
         }
 
         private static List<BackupSetManifest> FilterSetsForSameJob(List<BackupSetManifest> allSets, BackupSetManifest targetSet)

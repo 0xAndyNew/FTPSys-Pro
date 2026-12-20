@@ -70,7 +70,7 @@ namespace FtpSysPro.Core.Engine
             if (preview == null || !preview.HasCachedArchive || (options?.SelectedFiles?.Count ?? 0) == 0)
                 throw new ArgumentException("Choose at least one file from the preview.");
             var available = preview.Files.ToDictionary(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase);
-            var selected = options.SelectedFiles.Select(NormalizeZipPath).Distinct(StringComparer.OrdinalIgnoreCase)
+            var selected = options.SelectedFiles.Select(NormalizeRestoreFilePath).Distinct(StringComparer.OrdinalIgnoreCase)
                 .Select(path => available.TryGetValue(path, out var entry) ? entry
                     : throw new InvalidOperationException($"File '{path}' is no longer available. Refresh the ZIP preview.")).ToList();
             return Task.Run(() =>
@@ -97,7 +97,7 @@ namespace FtpSysPro.Core.Engine
                 var archive = await DownloadSelectionArchiveAsync(destination, remoteRoot, set, tempDirectory, token);
                 var available = ReadArchiveEntries(archive, token).ToDictionary(f => f.RelativePath,
                     StringComparer.OrdinalIgnoreCase);
-                var requested = options.SelectedFiles.Select(NormalizeZipPath).Distinct(StringComparer.OrdinalIgnoreCase)
+                var requested = options.SelectedFiles.Select(NormalizeRestoreFilePath).Distinct(StringComparer.OrdinalIgnoreCase)
                     .Select(path => available.TryGetValue(path, out var entry) ? entry
                         : throw new InvalidOperationException($"File '{path}' is unavailable. Refresh the ZIP preview.")).ToList();
                 ExtractSelectedEntries(archive, requested, targetDirectory, password, options.OverwriteExisting,
@@ -106,7 +106,7 @@ namespace FtpSysPro.Core.Engine
             else
             {
                 var index = BuildZipFileIndex(sets, set);
-                var selected = options.SelectedFiles.Select(NormalizeZipPath).Distinct(StringComparer.OrdinalIgnoreCase)
+                var selected = options.SelectedFiles.Select(NormalizeRestoreFilePath).Distinct(StringComparer.OrdinalIgnoreCase)
                     .Select(path => index.TryGetValue(path, out var entry) ? entry
                         : throw new InvalidOperationException($"File '{path}' is unavailable at the selected restore point.")).ToList();
                 foreach (var group in selected.GroupBy(file => file.Set))
@@ -150,9 +150,9 @@ namespace FtpSysPro.Core.Engine
             foreach (var set in chain)
             {
                 foreach (var removed in set.DeletedRelativePaths ?? Enumerable.Empty<string>())
-                    index.Remove(NormalizeZipPath(removed));
+                    index.Remove(NormalizeRestoreFilePath(removed));
                 foreach (var entry in set.Files)
-                    index[NormalizeZipPath(entry.RelativePath)] = (set, entry);
+                    index[NormalizeRestoreFilePath(entry.RelativePath)] = (set, entry);
             }
             return index;
         }
@@ -199,7 +199,7 @@ namespace FtpSysPro.Core.Engine
             {
                 token.ThrowIfCancellationRequested();
                 if (!entry.IsFile) continue;
-                var path = NormalizeZipPath(entry.Name);
+                var path = NormalizeRestoreFilePath(entry.Name);
                 if (entries.ContainsKey(path)) throw new InvalidDataException($"Duplicate ZIP path '{path}'.");
                 entries.Add(path, entry);
             }
@@ -219,8 +219,8 @@ namespace FtpSysPro.Core.Engine
                 foreach (var file in files)
                 {
                     token.ThrowIfCancellationRequested();
-                    var relativePath = NormalizeZipPath(file.RelativePath);
-                    var entryPath = NormalizeZipPath(string.IsNullOrEmpty(file.StoredRelativePath) ? relativePath : file.StoredRelativePath);
+                    var relativePath = NormalizeRestoreFilePath(file.RelativePath);
+                    var entryPath = NormalizeRestoreFilePath(string.IsNullOrEmpty(file.StoredRelativePath) ? relativePath : file.StoredRelativePath);
                     if (!entries.TryGetValue(entryPath, out var entry) || entry.Size != file.SizeBytes)
                         throw new InvalidDataException($"The selected file '{relativePath}' does not match its ZIP entry.");
 
@@ -283,15 +283,15 @@ namespace FtpSysPro.Core.Engine
                 throw new IOException(space.ErrorMessage);
         }
 
-        private static string NormalizeZipPath(string path)
+        private static string NormalizeRestoreFilePath(string path)
         {
-            if (string.IsNullOrWhiteSpace(path)) throw new InvalidDataException("An archive entry has an empty path.");
+            if (string.IsNullOrWhiteSpace(path)) throw new InvalidDataException("A backup entry has an empty path.");
             var parts = path.Replace('\\', '/').Split('/');
             if (parts.Any(part => string.IsNullOrWhiteSpace(part) || part == "." || part == ".."
                 || part.EndsWith(".", StringComparison.Ordinal) || part.EndsWith(" ", StringComparison.Ordinal)
                 || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
                 || Config.ConfigStore.IsWindowsReservedName(part)))
-                throw new InvalidDataException($"Invalid archive path '{path}'.");
+                throw new InvalidDataException($"Invalid backup path '{path}'.");
             return string.Join("/", parts);
         }
 

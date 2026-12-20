@@ -35,6 +35,87 @@ namespace FtpSysPro.Core.Tests
             catch { }
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RawSelection_CombinesRootAndNestedFilesWithFoldersAtAnIncrementalPoint(bool zipFull)
+        {
+            var source = Directory.CreateDirectory(Path.Combine(_tempDir, "source")).FullName;
+            var repository = Directory.CreateDirectory(Path.Combine(_tempDir, "repository")).FullName;
+            var output = Directory.CreateDirectory(Path.Combine(_tempDir, "restored")).FullName;
+            Directory.CreateDirectory(Path.Combine(source, "nested"));
+            Directory.CreateDirectory(Path.Combine(source, "whole"));
+            File.WriteAllText(Path.Combine(source, "root;file.txt"), "original");
+            File.WriteAllText(Path.Combine(source, "nested", "selected.txt"), "selected");
+            File.WriteAllText(Path.Combine(source, "nested", "skipped.txt"), "skipped");
+            File.WriteAllText(Path.Combine(source, "whole", "retained.txt"), "retained");
+            File.WriteAllText(Path.Combine(source, "whole", "deleted.txt"), "deleted");
+            var job = new BackupJob
+            {
+                Name = "Raw Selection",
+                SourceDirectories = { source },
+                Destination = new DestinationConfig { LocalPath = repository },
+                Compression = new CompressionOptions { Enabled = zipFull },
+                Integrity = new IntegrityOptions { EnableVss = false },
+                Retention = new RetentionPolicy { Type = RetentionType.KeepAll }
+            };
+            var backup = new BackupEngine(_configStore);
+            Assert.Equal(JobExecutionStatus.Success, (await backup.ExecuteBackupAsync(job, BackupType.Full)).Status);
+            job.Compression.Enabled = false;
+            File.WriteAllText(Path.Combine(source, "root;file.txt"), "updated root");
+            File.Delete(Path.Combine(source, "whole", "deleted.txt"));
+            File.WriteAllText(Path.Combine(source, "whole", "new.txt"), "new file within selected folder");
+            var incremental = await backup.ExecuteBackupAsync(job, BackupType.Incremental);
+            Assert.Equal(JobExecutionStatus.Success, incremental.Status);
+
+            var engine = new RestoreEngine(_configStore);
+            var files = await engine.PreviewRawFilesAsync(job.Destination, ConfigStore.Sanitize(job.Name),
+                incremental.BackupSetName, job);
+            Assert.Equal(new[] { "nested/selected.txt", "nested/skipped.txt", "root;file.txt", "whole/new.txt", "whole/retained.txt" },
+                files.Select(file => file.RelativePath.Replace('\\', '/')).OrderBy(path => path));
+
+            Directory.CreateDirectory(Path.Combine(output, "whole"));
+            File.WriteAllText(Path.Combine(output, "whole", "deleted.txt"), "unrelated destination file");
+            File.WriteAllText(Path.Combine(output, "whole", "retained.txt"), "keep existing version");
+            var result = await engine.RestoreToPointInTimeAsync(job, incremental.BackupSetName, new RestoreOptions
+            {
+                TargetDirectory = output,
+                OverwriteExisting = false,
+                SelectedFiles = { "root;file.txt", "nested/selected.txt" },
+                SelectedSubFolders = { "whole" }
+            });
+            Assert.True(result.Success, result.Message);
+            Assert.Equal(3, result.RestoredFiles);
+            Assert.Equal("updated root", File.ReadAllText(Path.Combine(output, "root;file.txt")));
+            Assert.Equal("selected", File.ReadAllText(Path.Combine(output, "nested", "selected.txt")));
+            Assert.False(File.Exists(Path.Combine(output, "nested", "skipped.txt")));
+            Assert.Equal("unrelated destination file", File.ReadAllText(Path.Combine(output, "whole", "deleted.txt")));
+            Assert.Equal("keep existing version", File.ReadAllText(Path.Combine(output, "whole", "retained.txt")));
+            Assert.Equal("new file within selected folder", File.ReadAllText(Path.Combine(output, "whole", "new.txt")));
+        }
+
+        [Fact]
+        public async Task RawSelection_ListsAndRestoresRootFilesFromADetachedLegacyBackup()
+        {
+            const string setId = "Detached_20261219_120000_FULL";
+            var repository = Path.Combine(_tempDir, "repository");
+            var backupSet = Directory.CreateDirectory(Path.Combine(repository, "Detached", setId)).FullName;
+            File.WriteAllText(Path.Combine(backupSet, "root.txt"), "root content");
+            File.WriteAllText(Path.Combine(backupSet, "skip.txt"), "other file");
+
+            var engine = new RestoreEngine(_configStore);
+            var destination = new DestinationConfig { LocalPath = repository };
+            var preview = await engine.PreviewRawFilesAsync(destination, "", setId);
+            Assert.Equal(new[] { "root.txt", "skip.txt" }, preview.Select(file => file.RelativePath).OrderBy(path => path));
+
+            var output = Path.Combine(_tempDir, "restored");
+            var result = await engine.RestoreFromDestinationToPointInTimeAsync(destination, "", setId,
+                new RestoreOptions { TargetDirectory = output, SelectedFiles = { "root.txt" } });
+            Assert.True(result.Success, result.Message);
+            Assert.Equal("root content", File.ReadAllText(Assert.Single(Directory.GetFiles(output))));
+            Assert.False(File.Exists(Path.Combine(output, "skip.txt")));
+        }
+
         [Fact]
         public async Task ZipSelection_UsesLatestFileAtPointAndLeavesOtherFilesAlone()
         {
