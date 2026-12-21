@@ -22,6 +22,12 @@ namespace FtpSysPro.Core.Engine
         public string SelectedSubFolder { get; set; } = string.Empty;
         public List<string> SelectedSubFolders { get; set; } = new List<string>();
         public List<string> SelectedFiles { get; set; } = new List<string>();
+        public Dictionary<string, string> SelectedFileVersions { get; set; }
+        public Dictionary<string, string> SelectedRawFileVersions
+        {
+            get => SelectedFileVersions;
+            set => SelectedFileVersions = value;
+        }
 
         public List<string> GetAllSubFolderFilters()
         {
@@ -339,7 +345,8 @@ namespace FtpSysPro.Core.Engine
             }
 
             var canonicalTargetDir = Path.GetFullPath(options.TargetDirectory);
-            if ((options.SelectedFiles?.Count ?? 0) == 0 && !Directory.Exists(canonicalTargetDir))
+            bool selectsVersions = options.SelectedFileVersions?.Count > 0;
+            if (!selectsVersions && (options.SelectedFiles?.Count ?? 0) == 0 && !Directory.Exists(canonicalTargetDir))
             {
                 Directory.CreateDirectory(canonicalTargetDir);
             }
@@ -360,14 +367,16 @@ namespace FtpSysPro.Core.Engine
                     return result;
                 }
 
-                if (options.SelectedFiles?.Count > 0)
+                if (selectsVersions || options.SelectedFiles?.Count > 0)
                 {
-                    if (targetSet.IsCompressed)
-                        return await RestoreSelectedZipFilesAsync(destination, remoteRoot, allSets, targetSet,
-                            options, defaultPassword, canonicalTargetDir, tempDir, progress, cancellationToken);
+                    if (selectsVersions && options.SelectedFiles?.Count > 0
+                        || (selectsVersions || targetSet.IsCompressed) && options.GetAllSubFolderFilters().Count > 0)
+                        throw new InvalidOperationException("Choose files by path or by backup version.");
 
-                    var rawChain = ResolveRestoreChain(allSets, targetSet, result.Warnings);
-                    return await RestoreSelectedRawFilesAsync(destination, remoteRoot, rawChain, options, defaultPassword,
+                    var selectedChain = targetSet.IsCompressed && targetSet.BackupType == BackupType.Incremental
+                        ? ResolveZipRestoreChain(allSets, targetSet)
+                        : ResolveRestoreChain(allSets, targetSet, result.Warnings);
+                    return await RestoreSelectedSetFilesAsync(destination, remoteRoot, selectedChain, options, defaultPassword,
                         canonicalTargetDir, tempDir, result, progress, cancellationToken);
                 }
 
@@ -580,25 +589,57 @@ namespace FtpSysPro.Core.Engine
 
             var sameJobSets = FilterSetsForSameJob(allSets, targetSet);
             var baseFullId = targetSet.BaseFullBackupSetId;
-            var candidates = sameJobSets.Where(s => s.CreatedUtc <= targetSet.CreatedUtc);
-            if (!string.IsNullOrEmpty(baseFullId) &&
-                sameJobSets.Any(s => s.BackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase)))
+            if (!string.IsNullOrEmpty(targetSet.PreviousBackupSetId))
             {
-                candidates = candidates.Where(s => s.BackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase)
-                    || s.BaseFullBackupSetId.Equals(baseFullId, StringComparison.OrdinalIgnoreCase));
-            }
-            else
-            {
-                var baseFull = candidates.Where(s => s.BackupType == BackupType.Full)
-                    .OrderByDescending(s => s.CreatedUtc).FirstOrDefault();
-                if (baseFull != null)
-                    candidates = candidates.Where(s => s.CreatedUtc >= baseFull.CreatedUtc);
-                else
-                    warnings?.Add($"Base Full backup for '{targetSet.BackupSetId}' was not found; restoring available incremental set(s) only.");
+                var available = sameJobSets.ToDictionary(s => s.BackupSetId, StringComparer.OrdinalIgnoreCase);
+                var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var chain = new Stack<BackupSetManifest>();
+                var current = targetSet;
+                while (visited.Add(current.BackupSetId))
+                {
+                    chain.Push(current);
+                    if (current.BackupType == BackupType.Full)
+                    {
+                        if (string.IsNullOrEmpty(baseFullId)
+                            || string.Equals(baseFullId, current.BackupSetId, StringComparison.OrdinalIgnoreCase))
+                            return chain.ToList();
+                        throw new InvalidDataException($"The required Full backup '{baseFullId}' is missing from the chain.");
+                    }
+                    if (string.IsNullOrEmpty(current.PreviousBackupSetId))
+                    {
+                        // An older backup can be the last linked point with only dates available before it.
+                        var prefix = ResolveRestoreChain(sameJobSets.Where(s => !visited.Contains(s.BackupSetId)
+                            || ReferenceEquals(s, current)).ToList(), current, warnings);
+                        if (!string.IsNullOrEmpty(baseFullId)
+                            && !string.Equals(prefix[0].BackupSetId, baseFullId, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"The required Full backup '{baseFullId}' is missing from the chain.");
+                        return prefix.Concat(chain.Skip(1)).ToList();
+                    }
+                    var previousId = current.PreviousBackupSetId;
+                    if (!available.TryGetValue(previousId, out current))
+                        throw new InvalidDataException($"Previous backup '{previousId}' is unavailable.");
+                }
+                throw new InvalidDataException($"The backup chain for '{targetSet.BackupSetId}' contains a cycle.");
             }
 
-            return candidates.OrderBy(s => s.CreatedUtc)
-                .ThenBy(s => s.BackupType == BackupType.Full ? 0 : 1).ToList();
+            var candidates = sameJobSets.Where(s => s.CreatedUtc <= targetSet.CreatedUtc);
+            var baseFull = candidates.Where(s => s.BackupType == BackupType.Full)
+                .OrderByDescending(s => s.CreatedUtc).FirstOrDefault(s => string.IsNullOrEmpty(baseFullId)
+                    || string.Equals(s.BackupSetId, baseFullId, StringComparison.OrdinalIgnoreCase));
+            if (baseFull != null)
+            {
+                candidates = candidates.Where(s => ReferenceEquals(s, baseFull)
+                    || (s.BackupType == BackupType.Incremental && s.CreatedUtc >= baseFull.CreatedUtc
+                        && (string.IsNullOrEmpty(s.BaseFullBackupSetId)
+                            || string.Equals(s.BaseFullBackupSetId, baseFull.BackupSetId, StringComparison.OrdinalIgnoreCase))));
+            }
+            else if (!string.IsNullOrEmpty(baseFullId))
+                throw new InvalidDataException($"The required Full backup '{baseFullId}' is unavailable.");
+            else
+                warnings?.Add($"Base Full backup for '{targetSet.BackupSetId}' was not found; restoring available incremental set(s) only.");
+
+            return candidates.Where(s => !ReferenceEquals(s, targetSet)).OrderBy(s => s.CreatedUtc)
+                .ThenBy(s => s.BackupType == BackupType.Full ? 0 : 1).Concat(new[] { targetSet }).ToList();
         }
 
         private static List<BackupSetManifest> FilterSetsForSameJob(List<BackupSetManifest> allSets, BackupSetManifest targetSet)

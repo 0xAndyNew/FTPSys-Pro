@@ -19,12 +19,24 @@ namespace FtpSysPro.Core.Ipc
         public string PayloadJson { get; set; } = string.Empty;
     }
 
+    public class BackupCompletion
+    {
+        public string RunId { get; set; }
+        public string JobName { get; set; }
+        public JobExecutionStatus Status { get; set; }
+        public DateTime CompletedUtc { get; set; }
+        public int BackedUpFiles { get; set; }
+        public long BackedUpBytes { get; set; }
+    }
+
     public class IpcResponse
     {
         public string MessageId { get; set; } = string.Empty;
         public bool Success { get; set; }
         public string ErrorMessage { get; set; } = string.Empty;
         public string PayloadJson { get; set; } = string.Empty;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<BackupCompletion> BackupCompletions { get; set; }
 
         public static IpcResponse Ok(string messageId, object payload = null)
         {

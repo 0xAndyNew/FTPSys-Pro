@@ -9,9 +9,38 @@ using FtpSysPro.Core.Models;
 
 namespace FtpSysPro.Core.Engine
 {
+    public sealed class RestorePointSource
+    {
+        public string BackupSetId { get; internal set; }
+        public BackupType BackupType { get; internal set; }
+        public DateTime CreatedUtc { get; internal set; }
+        public IReadOnlyList<ManifestFileEntry> Files { get; internal set; }
+    }
+
+    public class RestorePointPreview
+    {
+        public IReadOnlyList<ManifestFileEntry> Files { get; internal set; }
+        public IReadOnlyList<string> BackupSetIds => BackupSets.Select(set => set.BackupSetId).ToList();
+        public IReadOnlyList<RestorePointSource> BackupSets { get; internal set; }
+        public IReadOnlyDictionary<string, string> FileSources { get; internal set; }
+        public IReadOnlyList<string> Warnings { get; internal set; }
+    }
+
+    public sealed class RawRestorePreview : RestorePointPreview
+    {
+    }
+
     public partial class RestoreEngine
     {
         public async Task<IReadOnlyList<ManifestFileEntry>> PreviewRawFilesAsync(DestinationConfig config,
+            string remoteRoot, string backupSetId, BackupJob job = null, CancellationToken cancellationToken = default)
+        {
+            var preview = await PreviewRawAsync(config, remoteRoot, backupSetId, job, cancellationToken)
+                .ConfigureAwait(false);
+            return preview.Files;
+        }
+
+        public async Task<RawRestorePreview> PreviewRawAsync(DestinationConfig config,
             string remoteRoot, string backupSetId, BackupJob job = null, CancellationToken cancellationToken = default)
         {
             using (var destination = BackupEngine.CreateDestination(config))
@@ -27,18 +56,40 @@ namespace FtpSysPro.Core.Engine
                     CacheDirectory = Path.Combine(_configStore.TempDirectory, "restore_preview_" + Guid.NewGuid().ToString("N"))
                 })
                 {
-                    var index = await BuildRawFileIndexAsync(destination, remoteRoot, ResolveRestoreChain(sets, target),
+                    var warnings = new List<string>();
+                    var chain = ResolveRestoreChain(sets, target, warnings);
+                    var catalog = await LoadSetFilesAsync(destination, remoteRoot, chain,
                         preview.CacheDirectory, new Dictionary<BackupSetManifest, string>(), cancellationToken).ConfigureAwait(false);
-                    return index.Values.Select(file => file.Entry).ToList();
+                    var rawPreview = new RawRestorePreview();
+                    PopulateRestorePointPreview(rawPreview, catalog, warnings, cancellationToken);
+                    return rawPreview;
                 }
             }
         }
 
-        private static async Task<Dictionary<string, (BackupSetManifest Set, ManifestFileEntry Entry)>> BuildRawFileIndexAsync(
-            IDestination destination, string remoteRoot, List<BackupSetManifest> chain, string tempDirectory,
+        private static void PopulateRestorePointPreview(RestorePointPreview preview,
+            List<(BackupSetManifest Set, List<ManifestFileEntry> Files)> catalog, IReadOnlyList<string> warnings,
+            CancellationToken token)
+        {
+            var index = BuildRestoreFileIndex(catalog, token);
+            preview.Files = index.Values.Select(file => file.Entry).ToList();
+            preview.BackupSets = catalog.Select(item => new RestorePointSource
+            {
+                BackupSetId = item.Set.BackupSetId,
+                BackupType = item.Set.BackupType,
+                CreatedUtc = item.Set.CreatedUtc,
+                Files = item.Files
+            }).ToList();
+            preview.FileSources = index.ToDictionary(file => file.Key, file => file.Value.Set.BackupSetId,
+                StringComparer.OrdinalIgnoreCase);
+            preview.Warnings = warnings;
+        }
+
+        private static async Task<List<(BackupSetManifest Set, List<ManifestFileEntry> Files)>> LoadSetFilesAsync(
+            IDestination destination, string remoteRoot, IEnumerable<BackupSetManifest> chain, string tempDirectory,
             Dictionary<BackupSetManifest, string> downloadedArchives, CancellationToken token)
         {
-            var index = new Dictionary<string, (BackupSetManifest, ManifestFileEntry)>(StringComparer.OrdinalIgnoreCase);
+            var catalog = new List<(BackupSetManifest, List<ManifestFileEntry>)>();
             foreach (var set in chain)
             {
                 token.ThrowIfCancellationRequested();
@@ -61,6 +112,17 @@ namespace FtpSysPro.Core.Engine
                         entries = await ListRawFilesAsync(destination, remoteDirectory, token).ConfigureAwait(false);
                     }
                 }
+                catalog.Add((set, entries));
+            }
+            return catalog;
+        }
+
+        private static Dictionary<string, (BackupSetManifest Set, ManifestFileEntry Entry)> BuildRestoreFileIndex(
+            IEnumerable<(BackupSetManifest Set, List<ManifestFileEntry> Files)> catalog, CancellationToken token)
+        {
+            var index = new Dictionary<string, (BackupSetManifest, ManifestFileEntry)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (set, entries) in catalog)
+            {
                 foreach (var removed in set.DeletedRelativePaths ?? Enumerable.Empty<string>())
                     index.Remove(NormalizeRestoreFilePath(removed));
                 foreach (var entry in entries)
@@ -106,26 +168,63 @@ namespace FtpSysPro.Core.Engine
             return files;
         }
 
-        private static async Task<RestoreResult> RestoreSelectedRawFilesAsync(IDestination destination, string remoteRoot,
+        private static async Task<RestoreResult> RestoreSelectedSetFilesAsync(IDestination destination, string remoteRoot,
             List<BackupSetManifest> chain, RestoreOptions options, string defaultPassword, string targetDirectory,
             string tempDirectory, RestoreResult result, IProgress<JobProgressInfo> progress, CancellationToken token)
         {
             var downloadedArchives = new Dictionary<BackupSetManifest, string>();
-            var index = await BuildRawFileIndexAsync(destination, remoteRoot, chain, tempDirectory, downloadedArchives, token)
-                .ConfigureAwait(false);
-            var selected = new HashSet<string>(options.SelectedFiles.Select(NormalizeRestoreFilePath), StringComparer.OrdinalIgnoreCase);
-            foreach (var path in selected)
+            List<(BackupSetManifest Set, ManifestFileEntry Entry)> selectedEntries;
+            if (options.SelectedFileVersions?.Count > 0)
             {
-                if (!index.ContainsKey(path))
-                    throw new InvalidOperationException($"File '{path}' is unavailable at the selected restore point.");
+                var requested = options.SelectedFileVersions.ToDictionary(
+                    file => NormalizeRestoreFilePath(file.Key), file => file.Value, StringComparer.OrdinalIgnoreCase);
+                var sourceIds = new HashSet<string>(requested.Values, StringComparer.OrdinalIgnoreCase);
+                var catalog = await LoadSetFilesAsync(destination, remoteRoot,
+                    chain.Where(set => sourceIds.Contains(set.BackupSetId)), tempDirectory, downloadedArchives, token)
+                    .ConfigureAwait(false);
+                var available = new Dictionary<string, (BackupSetManifest, ManifestFileEntry)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (set, entries) in catalog)
+                {
+                    foreach (var entry in entries)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var path = NormalizeRestoreFilePath(entry.RelativePath);
+                        if (requested.TryGetValue(path, out var setId)
+                            && string.Equals(setId, set.BackupSetId, StringComparison.OrdinalIgnoreCase))
+                            available.Add(path, (set, entry));
+                    }
+                }
+                foreach (var file in requested)
+                {
+                    if (!available.ContainsKey(file.Key))
+                        throw new InvalidOperationException($"File '{file.Key}' is unavailable in backup '{file.Value}'.");
+                    for (int slash = file.Key.LastIndexOf('/'); slash >= 0; slash = file.Key.LastIndexOf('/', slash - 1))
+                    {
+                        var parent = file.Key.Substring(0, slash);
+                        if (requested.ContainsKey(parent))
+                            throw new InvalidOperationException($"The selected versions use '{parent}' as both a file and a folder.");
+                    }
+                }
+                selectedEntries = available.Values.ToList();
             }
-            var folderFilters = options.GetAllSubFolderFilters();
-            if (folderFilters.Count > 0)
+            else
             {
-                selected.UnionWith(index.Keys.Where(path => MatchesAnySubFolder(path, folderFilters)));
+                var catalog = await LoadSetFilesAsync(destination, remoteRoot, chain, tempDirectory, downloadedArchives, token)
+                    .ConfigureAwait(false);
+                var index = BuildRestoreFileIndex(catalog, token);
+                var selected = new HashSet<string>((options.SelectedFiles ?? new List<string>()).Select(NormalizeRestoreFilePath),
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var path in selected)
+                {
+                    if (!index.ContainsKey(path))
+                        throw new InvalidOperationException($"File '{path}' is unavailable at the selected restore point.");
+                }
+                var folderFilters = options.GetAllSubFolderFilters();
+                if (folderFilters.Count > 0)
+                    selected.UnionWith(index.Keys.Where(path => MatchesAnySubFolder(path, folderFilters)));
+                selectedEntries = selected.Select(path => index[path]).ToList();
             }
 
-            var selectedEntries = selected.Select(path => index[path]).ToList();
             var password = string.IsNullOrEmpty(options.ZipPassword) ? defaultPassword : options.ZipPassword;
             var zipEntries = selectedEntries.Where(file => file.Set.IsCompressed).GroupBy(file => file.Set);
             int processed = 0;
@@ -183,7 +282,7 @@ namespace FtpSysPro.Core.Engine
                 progress?.Report(new JobProgressInfo
                 {
                     CurrentPhase = "Restoring", CurrentFile = path, ProcessedFiles = result.RestoredFiles,
-                    ProcessedBytes = result.RestoredBytes, PercentComplete = ++processed * 100.0 / selected.Count
+                    ProcessedBytes = result.RestoredBytes, PercentComplete = ++processed * 100.0 / selectedEntries.Count
                 });
             }
             CompleteSelection(result);

@@ -55,6 +55,7 @@ namespace FtpSysPro.Manager.UI
         private ToolStripStatusLabel lblServiceAction;
         private ToolStripProgressBar progressBar;
         private ToolStripStatusLabel lblProgressPercent;
+        private ToolStripStatusLabel lblLastBackup;
 
         // Right-side Cobian-style TabControl
         private SplitContainer splitContainer;
@@ -101,14 +102,14 @@ namespace FtpSysPro.Manager.UI
 
         private Timer refreshTimer;
         private bool _isClosingForReal;
-        private bool _wasRunning;
         private bool _isServiceConnected;
         private bool _isPolling;
         private bool _isStartingService;
         private bool _suppressSelectionChanged;
         private string _lastLoadedHistoryJobId;
         private readonly HashSet<string> _runningJobIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private readonly List<string> _lastRunningJobIds = new List<string>();
+        private readonly DateTime _managerStartedUtc = DateTime.UtcNow;
+        private string _lastCompletionId = string.Empty;
 
         public MainForm(bool startMinimized = false)
         {
@@ -540,7 +541,7 @@ namespace FtpSysPro.Manager.UI
             splitContainer.Panel2.Controls.Add(tabRight);
 
             // StatusStrip
-            statusStrip = new StatusStrip();
+            statusStrip = new StatusStrip { ShowItemToolTips = true };
             lblServiceStatus = new ToolStripStatusLabel { Text = Strings.ServiceStatusDisconnected };
             lblServiceAction = new ToolStripStatusLabel { IsLink = true, Text = "" };
             lblServiceAction.Click += async (s, e) => await StartOrRestartServiceAsync();
@@ -563,7 +564,14 @@ namespace FtpSysPro.Manager.UI
                 Margin = new Padding(4, 3, 0, 2)
             };
 
-            statusStrip.Items.AddRange(new ToolStripItem[] { lblServiceStatus, lblServiceAction, progressBar, lblProgressPercent });
+            lblLastBackup = new ToolStripStatusLabel
+            {
+                Spring = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Margin = new Padding(10, 3, 0, 2)
+            };
+            statusStrip.Items.AddRange(new ToolStripItem[]
+                { lblServiceStatus, lblServiceAction, progressBar, lblProgressPercent, lblLastBackup });
 
             // Tray
             trayMenu = new ContextMenuStrip();
@@ -1003,7 +1011,6 @@ namespace FtpSysPro.Manager.UI
         private void SetDisconnectedState()
         {
             _isServiceConnected = false;
-            _wasRunning = false;
             _runningJobIds.Clear();
             lblServiceStatus.Text = Strings.ServiceStatusDisconnected;
             lblServiceStatus.ForeColor = Color.Red;
@@ -1033,8 +1040,11 @@ namespace FtpSysPro.Manager.UI
 
             try
             {
-                // Single IPC call (GetRunningJobs) checks both service liveness and active progress
-                var resp = await _pipeClient.SendAsync(new IpcMessage { Action = IpcActions.GetRunningJobs }, 1500);
+                var resp = await _pipeClient.SendAsync(new IpcMessage
+                {
+                    Action = IpcActions.GetRunningJobs,
+                    PayloadJson = Newtonsoft.Json.JsonConvert.SerializeObject(_lastCompletionId)
+                }, 1500);
                 if (IsDisposed || Disposing) return;
 
                 if (resp != null && resp.Success)
@@ -1044,21 +1054,18 @@ namespace FtpSysPro.Manager.UI
                     lblServiceStatus.ForeColor = Color.DarkGreen;
                     lblServiceAction.Text = "";
 
-                    var running = !string.IsNullOrEmpty(resp.PayloadJson)
+                    var running = (!string.IsNullOrEmpty(resp.PayloadJson)
                         ? Newtonsoft.Json.JsonConvert.DeserializeObject<List<JobProgressInfo>>(resp.PayloadJson)
-                        : null;
+                        : null) ?? new List<JobProgressInfo>();
+                    var activeIds = running.Select(job => job.JobId);
+                    var finishedLegacyIds = resp.BackupCompletions == null
+                        ? _runningJobIds.Except(activeIds, StringComparer.OrdinalIgnoreCase).ToList()
+                        : new List<string>();
 
                     _runningJobIds.Clear();
-                    if (running != null && running.Count > 0)
+                    _runningJobIds.UnionWith(activeIds);
+                    if (running.Count > 0)
                     {
-                        foreach (var r in running)
-                        {
-                            if (!string.IsNullOrEmpty(r.JobId))
-                                _runningJobIds.Add(r.JobId);
-                        }
-                        _lastRunningJobIds.Clear();
-                        _lastRunningJobIds.AddRange(_runningJobIds);
-
                         var selectedJob = GetSelectedJob();
                         var active = (selectedJob != null ? running.FirstOrDefault(r => r.JobId == selectedJob.Id) : null) ?? running[0];
                         int percent = (int)Math.Max(0, Math.Min(100, Math.Round(active.PercentComplete)));
@@ -1073,9 +1080,6 @@ namespace FtpSysPro.Manager.UI
                         lblProgressPercent.Text = $"{percent}%{phase}";
                         lblProgressPercent.ToolTipText = $"{active.JobName}: {percent}%{phase} - {JobViewModel.FormatBytes(active.ProcessedBytes)} / {JobViewModel.FormatBytes(active.TotalBytes)}";
 
-                        _wasRunning = true;
-                        SyncRunStopButtonStates();
-
                         if (refreshTimer.Interval != 1000)
                             refreshTimer.Interval = 1000;
                     }
@@ -1089,15 +1093,29 @@ namespace FtpSysPro.Manager.UI
                         if (refreshTimer.Interval != idleInterval)
                             refreshTimer.Interval = idleInterval;
 
-                        if (_wasRunning)
+                    }
+
+                    SyncRunStopButtonStates();
+                    var completions = resp.BackupCompletions;
+                    if (completions?.Count > 0)
+                    {
+                        _lastCompletionId = completions[completions.Count - 1].RunId;
+                        var newCompletions = completions.Where(run => run.CompletedUtc >= _managerStartedUtc).ToList();
+                        if (newCompletions.Count > 0)
                         {
-                            _wasRunning = false;
                             await RefreshAllAsync();
                             if (IsDisposed || Disposing) return;
-                            ShowCompletionBalloon();
+                            foreach (var run in newCompletions)
+                                ShowBackupCompletion(run.JobName, run.Status, run.BackedUpFiles, run.BackedUpBytes);
                         }
-
-                        SyncRunStopButtonStates();
+                    }
+                    else if (finishedLegacyIds.Count > 0)
+                    {
+                        await RefreshAllAsync();
+                        if (IsDisposed || Disposing) return;
+                        foreach (var job in _currentConfig.Jobs.Where(job => finishedLegacyIds.Contains(job.Id)
+                            && job.LastRunUtc >= _managerStartedUtc))
+                            ShowBackupCompletion(job.Name, job.LastStatus, job.LastFileCount, job.LastSizeBytes);
                     }
                 }
                 else
@@ -1118,41 +1136,46 @@ namespace FtpSysPro.Manager.UI
             }
         }
 
-        private void ShowCompletionBalloon()
+        private void ShowBackupCompletion(string jobName, JobExecutionStatus status, int files, long bytes)
         {
-            try
+            var settings = _currentConfig?.Settings;
+            string message;
+            ToolTipIcon icon;
+            bool showNotification;
+            switch (status)
             {
-                var finishedJobs = _currentConfig?.Jobs?
-                    .Where(j => _lastRunningJobIds.Contains(j.Id))
-                    .ToList();
-                _lastRunningJobIds.Clear();
-
-                var status = finishedJobs != null && finishedJobs.Count > 0
-                    ? finishedJobs.OrderByDescending(j => j.LastRunUtc ?? DateTime.MinValue).First().LastStatus
-                    : JobExecutionStatus.Success;
-
-                var settings = _currentConfig?.Settings;
-                if (status == JobExecutionStatus.Failed)
-                {
-                    if (settings?.ShowNotificationsOnError != false)
-                        trayIcon.ShowBalloonTip(4000, Strings.AppName, Strings.TrayBalloonFailed, ToolTipIcon.Error);
-                }
-                else if (status == JobExecutionStatus.Warning)
-                {
-                    if (settings?.ShowNotificationsOnError != false)
-                        trayIcon.ShowBalloonTip(4000, Strings.AppName, Strings.TrayBalloonWarning, ToolTipIcon.Warning);
-                }
-                else if (status == JobExecutionStatus.Cancelled)
-                {
-                    trayIcon.ShowBalloonTip(3000, Strings.AppName, Strings.TrayBalloonCancelled, ToolTipIcon.Info);
-                }
-                else
-                {
-                    if (settings?.ShowNotificationsOnSuccess != false)
-                        trayIcon.ShowBalloonTip(3000, Strings.AppName, Strings.TrayBalloonSuccess, ToolTipIcon.Info);
-                }
+                case JobExecutionStatus.Failed:
+                    message = Strings.TrayBalloonFailed;
+                    icon = ToolTipIcon.Error;
+                    showNotification = settings?.ShowNotificationsOnError != false;
+                    break;
+                case JobExecutionStatus.Warning:
+                    message = Strings.TrayBalloonWarning;
+                    icon = ToolTipIcon.Warning;
+                    showNotification = settings?.ShowNotificationsOnError != false;
+                    break;
+                case JobExecutionStatus.Cancelled:
+                    message = Strings.TrayBalloonCancelled;
+                    icon = ToolTipIcon.Info;
+                    showNotification = true;
+                    break;
+                case JobExecutionStatus.Success:
+                    message = Strings.TrayBalloonSuccess;
+                    icon = ToolTipIcon.Info;
+                    showNotification = settings?.ShowNotificationsOnSuccess != false;
+                    break;
+                default:
+                    return;
             }
-            catch { }
+
+            if (status == JobExecutionStatus.Success || status == JobExecutionStatus.Warning)
+                message += $" · {files:N0} {(Strings.IsVi ? "tệp" : "files")} ({JobViewModel.FormatBytes(bytes)})";
+
+            string summary = $"{jobName} · {message}";
+            lblLastBackup.Text = summary;
+            lblLastBackup.ToolTipText = summary;
+            if (showNotification)
+                trayIcon.ShowBalloonTip(4000, Strings.AppName, summary, icon);
         }
 
         private void OpenLogViewer(string initialJob = null)

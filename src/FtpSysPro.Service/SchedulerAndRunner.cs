@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FtpSysPro.Core.Config;
 using FtpSysPro.Core.Engine;
+using FtpSysPro.Core.Ipc;
 using FtpSysPro.Core.Models;
 using FtpSysPro.Core.Notification;
 using FtpSysPro.Core.Scheduling;
@@ -144,6 +145,18 @@ namespace FtpSysPro.Service
         private readonly ConcurrentDictionary<string, CancellationTokenSource> _runningJobs = new ConcurrentDictionary<string, CancellationTokenSource>();
         private readonly ConcurrentDictionary<string, Task> _activeTasks = new ConcurrentDictionary<string, Task>();
         private readonly ConcurrentDictionary<string, JobProgressInfo> _jobProgress = new ConcurrentDictionary<string, JobProgressInfo>();
+        private const int RecentCompletionLimit = 128;
+        private readonly Queue<BackupCompletion> _recentCompletions = new Queue<BackupCompletion>();
+
+        public List<BackupCompletion> GetBackupCompletions(string afterRunId)
+        {
+            lock (_recentCompletions)
+            {
+                var recent = _recentCompletions.ToList();
+                int lastSeen = recent.FindIndex(run => string.Equals(run.RunId, afterRunId, StringComparison.Ordinal));
+                return recent.GetRange(lastSeen + 1, recent.Count - lastSeen - 1);
+            }
+        }
 
         public JobRunner(ConfigStore configStore, int maxConcurrentJobs = 2)
         {
@@ -239,6 +252,7 @@ namespace FtpSysPro.Service
         private async Task<BackupRunResult> ExecuteJobInternalAsync(BackupJob job, BackupType backupType, CancellationTokenSource cts)
         {
             bool acquired = false;
+            BackupRunResult completion = null;
             try
             {
                 await _concurrencyGate.WaitAsync(cts.Token).ConfigureAwait(false);
@@ -324,6 +338,7 @@ namespace FtpSysPro.Service
                     _configStore.AppendJobLog(job.Id, job.Name, statusTag,
                         $"Hoàn tất với trạng thái {result.Status}: {result.Message} (Sao lưu: {result.BackedUpFiles} tệp, {result.BackedUpBytes:N0} bytes)");
                 }
+                completion = result;
                 return result;
             }
             catch (OperationCanceledException)
@@ -338,6 +353,7 @@ namespace FtpSysPro.Service
                     Status = JobExecutionStatus.Cancelled,
                     Message = "Backup was cancelled while queued."
                 };
+                completion = cancelResult;
                 Log.Warning("[Job '{JobName}'] Đã hủy khi đang chờ hàng đợi.", job.Name);
                 _configStore.AppendJobLog(job.Id, job.Name, "WRN", "Đã hủy khi đang chờ hàng đợi.");
                 return cancelResult;
@@ -345,7 +361,7 @@ namespace FtpSysPro.Service
             catch (Exception ex)
             {
                 Log.Error(ex, "[Job '{JobName}'] Lỗi không mong muốn khi thực thi tác vụ", job.Name);
-                return new BackupRunResult
+                completion = new BackupRunResult
                 {
                     JobId = job.Id,
                     JobName = job.Name,
@@ -355,6 +371,7 @@ namespace FtpSysPro.Service
                     Status = JobExecutionStatus.Failed,
                     Message = "Unexpected error: " + ex.Message
                 };
+                return completion;
             }
             finally
             {
@@ -362,9 +379,26 @@ namespace FtpSysPro.Service
                 {
                     _concurrencyGate.Release();
                 }
-                _runningJobs.TryRemove(job.Id, out _);
+                if (completion != null)
+                {
+                    lock (_recentCompletions)
+                    {
+                        if (_recentCompletions.Count == RecentCompletionLimit)
+                            _recentCompletions.Dequeue();
+                        _recentCompletions.Enqueue(new BackupCompletion
+                        {
+                            RunId = completion.RunId,
+                            JobName = completion.JobName,
+                            Status = completion.Status,
+                            CompletedUtc = DateTime.UtcNow,
+                            BackedUpFiles = completion.BackedUpFiles,
+                            BackedUpBytes = completion.BackedUpBytes
+                        });
+                    }
+                }
                 _activeTasks.TryRemove(job.Id, out _);
                 _jobProgress.TryRemove(job.Id, out _);
+                _runningJobs.TryRemove(job.Id, out _);
                 try { cts.Dispose(); } catch { }
             }
         }

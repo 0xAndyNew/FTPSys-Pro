@@ -354,7 +354,13 @@ namespace FtpSysPro.Service
                         var p = _runner.GetProgress(id);
                         if (p != null) progressList.Add(p);
                     }
-                    return IpcResponse.Ok(msgId, progressList);
+                    var runningResponse = IpcResponse.Ok(msgId, progressList);
+                    if (!string.IsNullOrEmpty(msg.PayloadJson))
+                    {
+                        var afterRunId = JsonConvert.DeserializeObject<string>(msg.PayloadJson);
+                        runningResponse.BackupCompletions = _runner.GetBackupCompletions(afterRunId);
+                    }
+                    return runningResponse;
 
                 default:
                     return IpcResponse.Fail(msgId, "Unknown action: " + msg.Action);

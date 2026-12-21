@@ -16,7 +16,8 @@ namespace FtpSysPro.Core.Engine
         internal ZipRestorePreview() { }
         internal string CacheDirectory { get; set; }
         internal string ArchivePath { get; set; }
-        public IReadOnlyList<ManifestFileEntry> Files { get; internal set; }
+        public RestorePointPreview Catalog { get; } = new RestorePointPreview();
+        public IReadOnlyList<ManifestFileEntry> Files => Catalog.Files;
         public bool HasCachedArchive => ArchivePath != null;
 
         public void Dispose()
@@ -43,7 +44,15 @@ namespace FtpSysPro.Core.Engine
                     throw new InvalidOperationException("The ZIP backup point is unavailable.");
 
                 if (HasCompleteCatalog(set) || set.BackupType == BackupType.Incremental)
-                    return new ZipRestorePreview { Files = BuildZipFileIndex(sets, set).Values.Select(f => f.Entry).ToList() };
+                {
+                    var chain = set.BackupType == BackupType.Incremental
+                        ? ResolveZipRestoreChain(sets, set)
+                        : new List<BackupSetManifest> { set };
+                    var catalogPreview = new ZipRestorePreview();
+                    PopulateRestorePointPreview(catalogPreview.Catalog, chain.Select(member => (member, member.Files)).ToList(),
+                        Array.Empty<string>(), cancellationToken);
+                    return catalogPreview;
+                }
 
                 var cacheDirectory = Path.Combine(_configStore.TempDirectory, "restore_preview_" + Guid.NewGuid().ToString("N"));
                 var preview = new ZipRestorePreview { CacheDirectory = cacheDirectory };
@@ -52,8 +61,10 @@ namespace FtpSysPro.Core.Engine
                 {
                     preview.ArchivePath = await DownloadSelectionArchiveAsync(destination, remoteRoot, set,
                         cacheDirectory, cancellationToken);
-                    preview.Files = await Task.Run(() => ReadArchiveEntries(preview.ArchivePath, cancellationToken),
+                    var files = await Task.Run(() => ReadArchiveEntries(preview.ArchivePath, cancellationToken),
                         cancellationToken);
+                    PopulateRestorePointPreview(preview.Catalog, new List<(BackupSetManifest, List<ManifestFileEntry>)>
+                        { (set, files) }, Array.Empty<string>(), cancellationToken);
                     return preview;
                 }
                 catch
@@ -67,10 +78,15 @@ namespace FtpSysPro.Core.Engine
         public Task<RestoreResult> RestoreCachedZipAsync(ZipRestorePreview preview, RestoreOptions options,
             IProgress<JobProgressInfo> progress = null, CancellationToken cancellationToken = default)
         {
-            if (preview == null || !preview.HasCachedArchive || (options?.SelectedFiles?.Count ?? 0) == 0)
+            bool selectsVersions = options?.SelectedFileVersions?.Count > 0;
+            if (preview == null || !preview.HasCachedArchive || (!selectsVersions && (options?.SelectedFiles?.Count ?? 0) == 0))
                 throw new ArgumentException("Choose at least one file from the preview.");
-            var available = preview.Files.ToDictionary(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase);
-            var selected = options.SelectedFiles.Select(NormalizeRestoreFilePath).Distinct(StringComparer.OrdinalIgnoreCase)
+            if (selectsVersions && (options.SelectedFiles?.Count > 0 || options.SelectedFileVersions.Values.Any(id =>
+                !string.Equals(id, preview.Catalog.BackupSets[0].BackupSetId, StringComparison.OrdinalIgnoreCase))))
+                throw new InvalidOperationException("The selected file versions must belong to the cached ZIP backup.");
+            var available = preview.Files.ToDictionary(entry => NormalizeRestoreFilePath(entry.RelativePath), StringComparer.OrdinalIgnoreCase);
+            IEnumerable<string> paths = selectsVersions ? options.SelectedFileVersions.Keys : (IEnumerable<string>)options.SelectedFiles;
+            var selected = paths.Select(NormalizeRestoreFilePath).Distinct(StringComparer.OrdinalIgnoreCase)
                 .Select(path => available.TryGetValue(path, out var entry) ? entry
                     : throw new InvalidOperationException($"File '{path}' is no longer available. Refresh the ZIP preview.")).ToList();
             return Task.Run(() =>
@@ -83,46 +99,7 @@ namespace FtpSysPro.Core.Engine
             }, cancellationToken);
         }
 
-        private static async Task<RestoreResult> RestoreSelectedZipFilesAsync(IDestination destination, string remoteRoot,
-            List<BackupSetManifest> sets, BackupSetManifest set, RestoreOptions options, string defaultPassword,
-            string targetDirectory, string tempDirectory, IProgress<JobProgressInfo> progress, CancellationToken token)
-        {
-            var password = string.IsNullOrEmpty(options.ZipPassword) ? defaultPassword : options.ZipPassword;
-            var result = new RestoreResult();
-            if (!set.IsCompressed || options.GetAllSubFolderFilters().Count > 0)
-                throw new InvalidOperationException("File selection requires a ZIP backup and an explicit file list.");
-            if (!HasCompleteCatalog(set) && set.BackupType == BackupType.Full)
-            {
-                progress?.Report(new JobProgressInfo { CurrentPhase = "Downloading ZIP", CurrentFile = set.BackupSetId });
-                var archive = await DownloadSelectionArchiveAsync(destination, remoteRoot, set, tempDirectory, token);
-                var available = ReadArchiveEntries(archive, token).ToDictionary(f => f.RelativePath,
-                    StringComparer.OrdinalIgnoreCase);
-                var requested = options.SelectedFiles.Select(NormalizeRestoreFilePath).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Select(path => available.TryGetValue(path, out var entry) ? entry
-                        : throw new InvalidOperationException($"File '{path}' is unavailable. Refresh the ZIP preview.")).ToList();
-                ExtractSelectedEntries(archive, requested, targetDirectory, password, options.OverwriteExisting,
-                    result, progress, token);
-            }
-            else
-            {
-                var index = BuildZipFileIndex(sets, set);
-                var selected = options.SelectedFiles.Select(NormalizeRestoreFilePath).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Select(path => index.TryGetValue(path, out var entry) ? entry
-                        : throw new InvalidOperationException($"File '{path}' is unavailable at the selected restore point.")).ToList();
-                foreach (var group in selected.GroupBy(file => file.Set))
-                {
-                    progress?.Report(new JobProgressInfo { CurrentPhase = "Downloading ZIP", CurrentFile = group.Key.BackupSetId });
-                    var archive = await DownloadSelectionArchiveAsync(destination, remoteRoot, group.Key, tempDirectory, token);
-                    ExtractSelectedEntries(archive, group.Select(f => f.Entry), targetDirectory, password,
-                        options.OverwriteExisting, result, progress, token);
-                    File.Delete(archive);
-                }
-            }
-            CompleteSelection(result);
-            return result;
-        }
-
-        private static Dictionary<string, (BackupSetManifest Set, ManifestFileEntry Entry)> BuildZipFileIndex(
+        private static List<BackupSetManifest> ResolveZipRestoreChain(
             List<BackupSetManifest> sets, BackupSetManifest target)
         {
             var available = FilterSetsForSameJob(sets, target).ToDictionary(s => s.BackupSetId, StringComparer.OrdinalIgnoreCase);
@@ -131,7 +108,7 @@ namespace FtpSysPro.Core.Engine
             var current = target;
             while (true)
             {
-                if (!current.IsCompressed || !HasCompleteCatalog(current) || !visited.Add(current.BackupSetId))
+                if (!HasCompleteCatalog(current) || !visited.Add(current.BackupSetId))
                     throw new InvalidOperationException("The ZIP chain is missing a complete file catalog.");
                 chain.Push(current);
                 if (current.BackupType == BackupType.Full)
@@ -146,15 +123,7 @@ namespace FtpSysPro.Core.Engine
                     throw new InvalidOperationException("The selected Incremental point is missing a previous backup or catalog.");
             }
 
-            var index = new Dictionary<string, (BackupSetManifest, ManifestFileEntry)>(StringComparer.OrdinalIgnoreCase);
-            foreach (var set in chain)
-            {
-                foreach (var removed in set.DeletedRelativePaths ?? Enumerable.Empty<string>())
-                    index.Remove(NormalizeRestoreFilePath(removed));
-                foreach (var entry in set.Files)
-                    index[NormalizeRestoreFilePath(entry.RelativePath)] = (set, entry);
-            }
-            return index;
+            return chain.ToList();
         }
 
         private static bool HasCompleteCatalog(BackupSetManifest set)

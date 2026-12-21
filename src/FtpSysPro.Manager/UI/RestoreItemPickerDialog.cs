@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.IO;
 using System.Linq;
 using System.Windows.Forms;
+using FtpSysPro.Core.Engine;
 using FtpSysPro.Core.Models;
 using FtpSysPro.Core.Resources;
 
@@ -12,10 +12,10 @@ namespace FtpSysPro.Manager.UI
     public class RestoreItemPickerDialog : Form
     {
         private readonly string _backupSetId;
-        private readonly Dictionary<string, List<string>> _children;
-        private readonly HashSet<string> _files;
-        private readonly Dictionary<string, SubFolderStats> _folderStats;
-        private readonly HashSet<string> _selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<CatalogNode> _backupGroups = new List<CatalogNode>();
+        private readonly Dictionary<string, CatalogNode> _snapshot = new Dictionary<string, CatalogNode>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, CatalogNode> _selected = new Dictionary<string, CatalogNode>(StringComparer.OrdinalIgnoreCase);
+        private readonly SubFolderStats _total;
 
         private TreeView treeFolders;
         private TextBox txtSearch;
@@ -33,26 +33,55 @@ namespace FtpSysPro.Manager.UI
         private Font _boldFont;
         private Font _okFont;
         private Font _treeFont;
-        private Font _rootBoldFont;
 
         private bool _isUpdatingChecks;
         private bool _selectAllRoot;
         private bool _isPlaceholderActive = true;
 
-        public List<string> SelectedPaths { get; private set; } = new List<string>();
+        public bool AllDataSelected => _selectAllRoot;
+        public Dictionary<string, string> SelectedVersions => _selected.ToDictionary(
+            item => item.Key, item => item.Value.BackupSetId, StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, SubFolderStats> SelectedStats => _selected.ToDictionary(
+            item => item.Key, item => item.Value.Stats, StringComparer.OrdinalIgnoreCase);
 
-        public RestoreItemPickerDialog(string backupSetId, HashSet<string> files, IEnumerable<string> selectedPaths,
-            Dictionary<string, SubFolderStats> stats)
+        public RestoreItemPickerDialog(string backupSetId, RestorePointPreview preview,
+            IReadOnlyDictionary<string, string> selectedVersions, bool allDataSelected)
         {
             _backupSetId = backupSetId;
-            _files = files;
-            _folderStats = stats;
-            _children = stats.Keys.Where(path => path.Length > 0)
-                .OrderBy(path => _files.Contains(path))
-                .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
-                .GroupBy(path => Path.GetDirectoryName(path) ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.OrdinalIgnoreCase);
-            _selectedPaths.UnionWith(selectedPaths.Where(stats.ContainsKey));
+            _selectAllRoot = allDataSelected;
+            _total = new SubFolderStats { FileCount = preview.Files.Count, SizeBytes = preview.Files.Sum(file => file.SizeBytes) };
+            int incremental = 0;
+            foreach (var set in preview.BackupSets)
+            {
+                string mode = set.BackupType == BackupType.Full ? "Full" : $"Incremental {++incremental}";
+                var group = new CatalogNode(set.BackupSetId, string.Empty,
+                    $"{mode} · {set.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+                _backupGroups.Add(group);
+                foreach (var entry in set.Files)
+                {
+                    var parts = entry.RelativePath.Replace('\\', '/').Split('/');
+                    var item = group;
+                    foreach (var part in parts)
+                    {
+                        item.AddFileSize(entry.SizeBytes);
+                        if (!item.Children.TryGetValue(part, out var child))
+                        {
+                            string path = item.Path.Length == 0 ? part : $"{item.Path}/{part}";
+                            child = new CatalogNode(set.BackupSetId, path, part);
+                            item.Children.Add(part, child);
+                        }
+                        item = child;
+                    }
+                    item.IsFile = true;
+                    item.AddFileSize(entry.SizeBytes);
+                    if (preview.FileSources.TryGetValue(item.Path, out var sourceId)
+                        && string.Equals(sourceId, item.BackupSetId, StringComparison.OrdinalIgnoreCase))
+                        _snapshot[item.Path] = item;
+                    if (selectedVersions.TryGetValue(item.Path, out var selectedSet)
+                        && string.Equals(selectedSet, item.BackupSetId, StringComparison.OrdinalIgnoreCase))
+                        _selected[item.Path] = item;
+                }
+            }
 
             InitializeComponents();
             BuildTree(string.Empty);
@@ -68,11 +97,10 @@ namespace FtpSysPro.Manager.UI
             _boldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
             _okFont = new Font("Segoe UI", 9.5F, FontStyle.Bold);
             _treeFont = new Font("Segoe UI", 9.25F);
-            _rootBoldFont = new Font("Segoe UI", 9.25F, FontStyle.Bold);
 
             Text = Strings.IsVi ? "Chọn tệp và thư mục cần khôi phục" : "Select Files and Folders to Restore";
-            ClientSize = new Size(560, 570);
-            MinimumSize = new Size(520, 420);
+            ClientSize = new Size(720, 570);
+            MinimumSize = new Size(545, 420);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = false;
@@ -84,17 +112,14 @@ namespace FtpSysPro.Manager.UI
             _searchDebounceTimer.Tick += (s, e) =>
             {
                 _searchDebounceTimer.Stop();
-                string filter = _isPlaceholderActive ? string.Empty : txtSearch.Text.Trim();
-                BuildTree(filter);
-                ApplySelectionToVisibleTree();
-                UpdateSelectionDisplay();
+                RefreshTree();
             };
 
             // Top Panel
             var pnlTop = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 85,
+                Size = new Size(ClientSize.Width, 85),
                 Padding = new Padding(15, 12, 15, 8),
                 BackColor = Color.White
             };
@@ -121,7 +146,7 @@ namespace FtpSysPro.Manager.UI
             txtSearch = new TextBox
             {
                 Location = new Point(15, 54),
-                Width = 530,
+                Width = pnlTop.ClientSize.Width - 30,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 ForeColor = Color.Gray,
                 Text = searchPlaceholder
@@ -181,7 +206,7 @@ namespace FtpSysPro.Manager.UI
                 FlatStyle = FlatStyle.System,
                 Cursor = Cursors.Hand
             };
-            btnSelectAll.Click += (s, e) => SetPathChecked(string.Empty, true);
+            btnSelectAll.Click += (s, e) => SetItemChecked(null, true);
 
             btnClearAll = new Button
             {
@@ -190,7 +215,7 @@ namespace FtpSysPro.Manager.UI
                 FlatStyle = FlatStyle.System,
                 Cursor = Cursors.Hand
             };
-            btnClearAll.Click += (s, e) => SetPathChecked(string.Empty, false);
+            btnClearAll.Click += (s, e) => SetItemChecked(null, false);
 
             btnOk = new Button
             {
@@ -205,9 +230,7 @@ namespace FtpSysPro.Manager.UI
             btnOk.FlatAppearance.BorderSize = 0;
             btnOk.Click += (s, e) =>
             {
-                SelectedPaths = _selectedPaths.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToList();
-
-                if (SelectedPaths.Count == 0 && !_selectAllRoot)
+                if (_selected.Count == 0 && !_selectAllRoot)
                 {
                     var confirmRoot = MessageBox.Show(this,
                         Strings.IsVi
@@ -221,6 +244,7 @@ namespace FtpSysPro.Manager.UI
                     {
                         return;
                     }
+                    _selectAllRoot = true;
                 }
 
                 DialogResult = DialogResult.OK;
@@ -250,7 +274,15 @@ namespace FtpSysPro.Manager.UI
 
             pnlBottom.Resize += (s, e) => RepositionBottomControls();
             pnlBottom.Layout += (s, e) => RepositionBottomControls();
-            Shown += (s, e) => RepositionBottomControls();
+            Shown += (s, e) =>
+            {
+                var workArea = Screen.FromControl(Owner ?? this).WorkingArea;
+                Width = Math.Min(Width, workArea.Width);
+                Height = Math.Min(Height, workArea.Height);
+                Left = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
+                Top = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
+                RepositionBottomControls();
+            };
 
             pnlBottom.Controls.AddRange(new Control[] { lblSelected, btnSelectAll, btnClearAll, btnOk, btnCancel });
 
@@ -271,6 +303,7 @@ namespace FtpSysPro.Manager.UI
                 Font = _treeFont,
                 CheckBoxes = true,
                 FullRowSelect = true,
+                ShowNodeToolTips = true,
                 HideSelection = false,
                 ShowLines = true,
                 ShowPlusMinus = true,
@@ -283,7 +316,7 @@ namespace FtpSysPro.Manager.UI
             {
                 if (e.KeyCode == Keys.Delete && treeFolders.SelectedNode != null)
                 {
-                    SetPathChecked((string)treeFolders.SelectedNode.Tag, false);
+                    SetItemChecked((CatalogNode)treeFolders.SelectedNode.Tag, false);
                     e.Handled = true;
                 }
             };
@@ -293,11 +326,11 @@ namespace FtpSysPro.Manager.UI
             var mnuUncheck = new ToolStripMenuItem(Strings.IsVi ? "☐ Bỏ chọn mục này" : "☐ Deselect this item");
             mnuCheck.Click += (s, e) =>
             {
-                if (treeFolders.SelectedNode != null) SetPathChecked((string)treeFolders.SelectedNode.Tag, true);
+                if (treeFolders.SelectedNode != null) SetItemChecked((CatalogNode)treeFolders.SelectedNode.Tag, true);
             };
             mnuUncheck.Click += (s, e) =>
             {
-                if (treeFolders.SelectedNode != null) SetPathChecked((string)treeFolders.SelectedNode.Tag, false);
+                if (treeFolders.SelectedNode != null) SetItemChecked((CatalogNode)treeFolders.SelectedNode.Tag, false);
             };
             _treeMenu.Items.AddRange(new ToolStripItem[] { mnuCheck, mnuUncheck });
             treeFolders.ContextMenuStrip = _treeMenu;
@@ -319,52 +352,30 @@ namespace FtpSysPro.Manager.UI
         private void TreeFolders_AfterCheck(object sender, TreeViewEventArgs e)
         {
             if (!_isUpdatingChecks && e.Node != null)
-                SetPathChecked((string)e.Node.Tag, e.Node.Checked);
+                SetItemChecked((CatalogNode)e.Node.Tag, e.Node.Checked);
         }
 
-        private void SetPathChecked(string path, bool isChecked)
+        private void SetItemChecked(CatalogNode item, bool isChecked)
         {
-            if (path.Length == 0)
+            if (item == null)
             {
                 _selectAllRoot = isChecked;
-                _selectedPaths.Clear();
+                _selected.Clear();
             }
-            else
+            else if (item.Stats.FileCount > 0)
             {
-                var parent = Path.GetDirectoryName(path) ?? string.Empty;
-                while (parent.Length > 0 && !_selectedPaths.Contains(parent))
-                    parent = Path.GetDirectoryName(parent) ?? string.Empty;
-
-                if (isChecked)
+                if (_selectAllRoot)
                 {
-                    if (!_selectAllRoot && parent.Length == 0)
-                    {
-                        _selectedPaths.RemoveWhere(item => IsDescendant(item, path));
-                        _selectedPaths.Add(path);
-                    }
+                    _selectAllRoot = false;
+                    foreach (var file in _snapshot)
+                        _selected.Add(file.Key, file.Value);
                 }
-                else
+                foreach (var file in item.GetFiles())
                 {
-                    if (_selectAllRoot || parent.Length > 0)
-                    {
-                        _selectAllRoot = false;
-                        _selectedPaths.Remove(parent);
-
-                        // Keep siblings from the complete catalog, including paths hidden by search.
-                        for (var branch = path; !string.Equals(branch, parent, StringComparison.OrdinalIgnoreCase);)
-                        {
-                            var branchParent = Path.GetDirectoryName(branch) ?? string.Empty;
-                            foreach (var sibling in _children[branchParent])
-                            {
-                                if (!string.Equals(sibling, branch, StringComparison.OrdinalIgnoreCase))
-                                    _selectedPaths.Add(sibling);
-                            }
-                            branch = branchParent;
-                        }
-                    }
-
-                    _selectedPaths.Remove(path);
-                    _selectedPaths.RemoveWhere(item => IsDescendant(item, path));
+                    if (isChecked)
+                        _selected[file.Path] = file;
+                    else if (IsSelected(file))
+                        _selected.Remove(file.Path);
                 }
             }
 
@@ -372,9 +383,10 @@ namespace FtpSysPro.Manager.UI
             UpdateSelectionDisplay();
         }
 
-        private static bool IsDescendant(string path, string parent)
+        private bool IsSelected(CatalogNode file)
         {
-            return path.StartsWith(parent + "\\", StringComparison.OrdinalIgnoreCase);
+            var versions = _selectAllRoot ? _snapshot : _selected;
+            return versions.TryGetValue(file.Path, out var selected) && ReferenceEquals(selected, file);
         }
 
         private void UpdateSelectionDisplay()
@@ -385,41 +397,37 @@ namespace FtpSysPro.Manager.UI
                 return;
             }
 
-            var bytes = _selectedPaths.Sum(path => _folderStats[path].SizeBytes);
-            var files = _selectedPaths.Sum(path => _folderStats[path].FileCount);
-            lblSelected.Text = Strings.IsVi
-                ? $"Đã chọn {files:N0} tệp ({SubFolderStats.FormatSizeBytes(bytes)})"
-                : $"{files:N0} files selected ({SubFolderStats.FormatSizeBytes(bytes)})";
+            var bytes = SubFolderStats.FormatSizeBytes(_selected.Values.Sum(file => file.Stats.SizeBytes));
+            int count = _selected.Count;
+            lblSelected.Text = Strings.IsVi ? $"Đã chọn {count:N0} tệp ({bytes})"
+                : $"{count:N0} {(count == 1 ? "file" : "files")} selected ({bytes})";
+        }
+
+        private void RefreshTree()
+        {
+            BuildTree(_isPlaceholderActive ? string.Empty : txtSearch.Text.Trim());
+            ApplySelectionToVisibleTree();
         }
 
         private void BuildTree(string filter)
         {
-            HashSet<string> visiblePaths = null;
-            if (filter.Length > 0)
-            {
-                visiblePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var path in _folderStats.Keys.Where(p => p.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0))
-                {
-                    for (var parent = path; parent.Length > 0 && visiblePaths.Add(parent);)
-                        parent = Path.GetDirectoryName(parent) ?? string.Empty;
-                }
-            }
-
             treeFolders.BeginUpdate();
             try
             {
                 treeFolders.Nodes.Clear();
-                var root = new TreeNode("📦 " + Strings.RootFolderAllData + $"  [{_folderStats[string.Empty].GetSizeDisplay(Strings.IsVi)}]")
-                {
-                    Tag = string.Empty,
-                    NodeFont = _rootBoldFont
-                };
+                var root = new TreeNode($"📦 {Strings.RootFolderAllData}  [{_total.GetSizeDisplay(Strings.IsVi)}]");
                 treeFolders.Nodes.Add(root);
-                AddChildren(root);
-                if (visiblePaths != null)
+                foreach (var group in _backupGroups)
+                {
+                    var groupNode = BuildNode(group);
+                    if (groupNode == null) continue;
+                    root.Nodes.Add(groupNode);
+                }
+                root.Expand();
+                if (filter.Length > 0)
                     root.ExpandAll();
-                else
-                    root.Expand();
+                else if (root.Nodes.Count == 1)
+                    root.Nodes[0].Expand();
                 treeFolders.SelectedNode = root;
             }
             finally
@@ -427,19 +435,26 @@ namespace FtpSysPro.Manager.UI
                 treeFolders.EndUpdate();
             }
 
-            void AddChildren(TreeNode parent)
+            TreeNode BuildNode(CatalogNode item)
             {
-                if (!_children.TryGetValue((string)parent.Tag, out var paths)) return;
-                foreach (var path in paths)
+                if (item.IsFile && item.Path.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                    return null;
+                bool isBackup = item.Path.Length == 0;
+                string icon = isBackup ? "📦" : item.IsFile ? "📄" : "📁";
+                string size = item.IsFile ? item.Stats.FormatBytes() : item.Stats.GetSizeDisplay(Strings.IsVi);
+                var node = new TreeNode($"{icon} {item.Name}  [{size}]")
                 {
-                    if (visiblePaths != null && !visiblePaths.Contains(path)) continue;
-                    var isFile = _files.Contains(path);
-                    var displaySize = isFile ? _folderStats[path].FormatBytes() : _folderStats[path].GetSizeDisplay(Strings.IsVi);
-                    var name = Path.GetFileName(path);
-                    var child = new TreeNode($"{(isFile ? "📄" : "📁")} {name}  [{displaySize}]") { Tag = path };
-                    parent.Nodes.Add(child);
-                    AddChildren(child);
+                    Tag = item,
+                    ToolTipText = isBackup ? item.BackupSetId : item.Path
+                };
+                foreach (var child in item.Children.Values.OrderBy(child => child.IsFile)
+                    .ThenBy(child => child.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    var childNode = BuildNode(child);
+                    if (childNode != null)
+                        node.Nodes.Add(childNode);
                 }
+                return filter.Length > 0 && !item.IsFile && node.Nodes.Count == 0 ? null : node;
             }
         }
 
@@ -449,7 +464,10 @@ namespace FtpSysPro.Manager.UI
             treeFolders.BeginUpdate();
             try
             {
-                ApplyChecks(treeFolders.Nodes[0], _selectAllRoot);
+                var root = treeFolders.Nodes[0];
+                root.Checked = _selectAllRoot;
+                foreach (TreeNode node in root.Nodes)
+                    ApplyChecks(node);
             }
             finally
             {
@@ -457,11 +475,47 @@ namespace FtpSysPro.Manager.UI
                 _isUpdatingChecks = false;
             }
 
-            void ApplyChecks(TreeNode node, bool selectedAncestor)
+            void ApplyChecks(TreeNode node)
             {
-                node.Checked = selectedAncestor || _selectedPaths.Contains((string)node.Tag);
+                var item = (CatalogNode)node.Tag;
+                node.Checked = item.Stats.FileCount > 0 && item.GetFiles().All(IsSelected);
                 foreach (TreeNode child in node.Nodes)
-                    ApplyChecks(child, node.Checked);
+                    ApplyChecks(child);
+            }
+        }
+
+        private sealed class CatalogNode
+        {
+            public CatalogNode(string backupSetId, string path, string name)
+            {
+                BackupSetId = backupSetId;
+                Path = path;
+                Name = name;
+            }
+
+            public string BackupSetId { get; }
+            public string Path { get; }
+            public string Name { get; }
+            public bool IsFile { get; set; }
+            public Dictionary<string, CatalogNode> Children { get; } =
+                new Dictionary<string, CatalogNode>(StringComparer.OrdinalIgnoreCase);
+            public SubFolderStats Stats { get; } = new SubFolderStats();
+
+            public void AddFileSize(long size)
+            {
+                Stats.FileCount++;
+                Stats.SizeBytes += size;
+            }
+
+            public IEnumerable<CatalogNode> GetFiles()
+            {
+                if (IsFile)
+                    yield return this;
+                foreach (var child in Children.Values)
+                {
+                    foreach (var file in child.GetFiles())
+                        yield return file;
+                }
             }
         }
 
@@ -478,7 +532,6 @@ namespace FtpSysPro.Manager.UI
                 _boldFont?.Dispose();
                 _okFont?.Dispose();
                 _treeFont?.Dispose();
-                _rootBoldFont?.Dispose();
             }
             base.Dispose(disposing);
         }

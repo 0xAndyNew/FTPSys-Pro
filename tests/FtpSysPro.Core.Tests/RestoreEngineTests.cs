@@ -60,7 +60,8 @@ namespace FtpSysPro.Core.Tests
                 Retention = new RetentionPolicy { Type = RetentionType.KeepAll }
             };
             var backup = new BackupEngine(_configStore);
-            Assert.Equal(JobExecutionStatus.Success, (await backup.ExecuteBackupAsync(job, BackupType.Full)).Status);
+            var full = await backup.ExecuteBackupAsync(job, BackupType.Full);
+            Assert.Equal(JobExecutionStatus.Success, full.Status);
             job.Compression.Enabled = false;
             File.WriteAllText(Path.Combine(source, "root;file.txt"), "updated root");
             File.Delete(Path.Combine(source, "whole", "deleted.txt"));
@@ -68,11 +69,52 @@ namespace FtpSysPro.Core.Tests
             var incremental = await backup.ExecuteBackupAsync(job, BackupType.Incremental);
             Assert.Equal(JobExecutionStatus.Success, incremental.Status);
 
+            File.WriteAllText(Path.Combine(source, "nested", "selected.txt"), "selected at the latest point");
+            var latest = await backup.ExecuteBackupAsync(job, BackupType.Incremental);
+            Assert.Equal(JobExecutionStatus.Success, latest.Status);
+
             var engine = new RestoreEngine(_configStore);
-            var files = await engine.PreviewRawFilesAsync(job.Destination, ConfigStore.Sanitize(job.Name),
-                incremental.BackupSetName, job);
+            var preview = await engine.PreviewRawAsync(job.Destination, ConfigStore.Sanitize(job.Name),
+                latest.BackupSetName, job);
+            Assert.Equal(new[] { full.BackupSetName, incremental.BackupSetName, latest.BackupSetName },
+                preview.BackupSetIds);
+            Assert.Equal(new[] { BackupType.Full, BackupType.Incremental, BackupType.Incremental },
+                preview.BackupSets.Select(set => set.BackupType));
+            Assert.Equal(_configStore.LoadLatestLocalManifest(job.Id).CreatedUtc, preview.BackupSets[2].CreatedUtc);
             Assert.Equal(new[] { "nested/selected.txt", "nested/skipped.txt", "root;file.txt", "whole/new.txt", "whole/retained.txt" },
-                files.Select(file => file.RelativePath.Replace('\\', '/')).OrderBy(path => path));
+                preview.Files.Select(file => file.RelativePath.Replace('\\', '/')).OrderBy(path => path));
+            Assert.Equal(full.BackupSetName, preview.FileSources["whole/retained.txt"]);
+            Assert.Equal(incremental.BackupSetName, preview.FileSources["whole/new.txt"]);
+            Assert.Equal(latest.BackupSetName, preview.FileSources["nested/selected.txt"]);
+            Assert.Contains(preview.BackupSets[0].Files, file => file.RelativePath.Replace('\\', '/') == "whole/deleted.txt");
+            Assert.Contains(preview.BackupSets[1].Files, file => file.RelativePath == "root;file.txt");
+            Assert.Contains(preview.BackupSets[2].Files, file => file.RelativePath.Replace('\\', '/') == "nested/selected.txt");
+
+            var earlierVersions = Path.Combine(_tempDir, "earlier-versions");
+            var versionedResult = await engine.RestoreToPointInTimeAsync(job, latest.BackupSetName, new RestoreOptions
+            {
+                TargetDirectory = earlierVersions,
+                SelectedRawFileVersions = new Dictionary<string, string>
+                {
+                    ["nested/selected.txt"] = full.BackupSetName,
+                    ["whole/deleted.txt"] = full.BackupSetName,
+                    ["whole/new.txt"] = incremental.BackupSetName
+                }
+            });
+            Assert.True(versionedResult.Success, versionedResult.Message);
+            Assert.Equal(3, versionedResult.RestoredFiles);
+            Assert.Equal("selected", File.ReadAllText(Path.Combine(earlierVersions, "nested", "selected.txt")));
+            Assert.Equal("deleted", File.ReadAllText(Path.Combine(earlierVersions, "whole", "deleted.txt")));
+            Assert.Equal("new file within selected folder", File.ReadAllText(Path.Combine(earlierVersions, "whole", "new.txt")));
+
+            var wrongVersionTarget = Path.Combine(_tempDir, "wrong-version");
+            var wrongVersion = await engine.RestoreToPointInTimeAsync(job, latest.BackupSetName, new RestoreOptions
+            {
+                TargetDirectory = wrongVersionTarget,
+                SelectedRawFileVersions = new Dictionary<string, string> { ["whole/new.txt"] = full.BackupSetName }
+            });
+            Assert.False(wrongVersion.Success);
+            Assert.False(Directory.Exists(wrongVersionTarget));
 
             Directory.CreateDirectory(Path.Combine(output, "whole"));
             File.WriteAllText(Path.Combine(output, "whole", "deleted.txt"), "unrelated destination file");
@@ -92,6 +134,39 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal("unrelated destination file", File.ReadAllText(Path.Combine(output, "whole", "deleted.txt")));
             Assert.Equal("keep existing version", File.ReadAllText(Path.Combine(output, "whole", "retained.txt")));
             Assert.Equal("new file within selected folder", File.ReadAllText(Path.Combine(output, "whole", "new.txt")));
+        }
+
+        [Fact]
+        public async Task RawSelection_RejectsAMissingLinkedIncrementalInsteadOfShowingAnIncompleteSnapshot()
+        {
+            const string full = "Chain_20261219_120000_FULL";
+            const string missing = "Chain_20261219_130000_INCR";
+            const string latest = "Chain_20261219_140000_INCR";
+            var repository = Path.Combine(_tempDir, "repository");
+            Directory.CreateDirectory(Path.Combine(repository, "Chain", full));
+            Directory.CreateDirectory(Path.Combine(repository, "Chain", latest));
+            var job = new BackupJob { Name = "Chain", Destination = new DestinationConfig { LocalPath = repository } };
+            _configStore.SaveLocalManifest(new BackupSetManifest
+            {
+                BackupSetId = latest,
+                JobId = job.Id,
+                JobName = job.Name,
+                BackupType = BackupType.Incremental,
+                CreatedUtc = new DateTime(2026, 12, 19, 14, 0, 0, DateTimeKind.Utc),
+                BaseFullBackupSetId = full,
+                PreviousBackupSetId = missing
+            });
+            var engine = new RestoreEngine(_configStore);
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                engine.PreviewRawAsync(job.Destination, job.Name, latest, job));
+            Assert.Contains(missing, error.Message);
+
+            var output = Path.Combine(_tempDir, "restore");
+            var result = await engine.RestoreToPointInTimeAsync(job, latest, new RestoreOptions { TargetDirectory = output });
+            Assert.False(result.Success);
+            Assert.Contains(missing, result.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(output));
         }
 
         [Fact]
@@ -116,8 +191,10 @@ namespace FtpSysPro.Core.Tests
             Assert.False(File.Exists(Path.Combine(output, "skip.txt")));
         }
 
-        [Fact]
-        public async Task ZipSelection_UsesLatestFileAtPointAndLeavesOtherFilesAlone()
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ZipSelection_GroupsTheChainAndRestoresTheChosenVersion(bool zipFull)
         {
             var source = Directory.CreateDirectory(Path.Combine(_tempDir, "source")).FullName;
             var repository = Directory.CreateDirectory(Path.Combine(_tempDir, "repository")).FullName;
@@ -132,21 +209,50 @@ namespace FtpSysPro.Core.Tests
                 Name = "zip-selection",
                 SourceDirectories = { source },
                 Destination = new DestinationConfig { LocalPath = repository },
-                Compression = new CompressionOptions { Enabled = true },
+                Compression = new CompressionOptions { Enabled = zipFull },
                 Integrity = new IntegrityOptions { EnableVss = false },
                 Retention = new RetentionPolicy { Type = RetentionType.KeepAll }
             };
             var backup = new BackupEngine(_configStore);
-            Assert.Equal(JobExecutionStatus.Success, (await backup.ExecuteBackupAsync(job, BackupType.Full)).Status);
+            var full = await backup.ExecuteBackupAsync(job, BackupType.Full);
+            Assert.Equal(JobExecutionStatus.Success, full.Status);
+            job.Compression.Enabled = true;
             File.WriteAllText(Path.Combine(source, "keep.txt"), "new version");
             File.Delete(Path.Combine(source, "deleted.txt"));
             var incremental = await backup.ExecuteBackupAsync(job, BackupType.Incremental);
             Assert.Equal(JobExecutionStatus.Success, incremental.Status);
+            File.WriteAllText(Path.Combine(source, "nested", "file.txt"), "latest nested value");
+            var latest = await backup.ExecuteBackupAsync(job, BackupType.Incremental);
+            Assert.Equal(JobExecutionStatus.Success, latest.Status);
 
             var engine = new RestoreEngine(_configStore);
-            using (var preview = await engine.PreviewZipAsync(job.Destination, job.Name, incremental.BackupSetName, job))
+            using (var preview = await engine.PreviewZipAsync(job.Destination, job.Name, latest.BackupSetName, job))
+            {
+                Assert.Equal(new[] { full.BackupSetName, incremental.BackupSetName, latest.BackupSetName },
+                    preview.Catalog.BackupSetIds);
+                Assert.Equal(new[] { BackupType.Full, BackupType.Incremental, BackupType.Incremental },
+                    preview.Catalog.BackupSets.Select(set => set.BackupType));
+                Assert.Contains(preview.Catalog.BackupSets[0].Files, file => file.RelativePath.Replace('\\', '/') == "nested/file.txt");
+                Assert.Equal("keep.txt", Assert.Single(preview.Catalog.BackupSets[1].Files).RelativePath);
+                Assert.Equal("nested/file.txt", Assert.Single(preview.Catalog.BackupSets[2].Files).RelativePath.Replace('\\', '/'));
                 Assert.Equal(new[] { "existing.txt", "keep.txt", "nested/file.txt" },
                     preview.Files.Select(f => f.RelativePath.Replace('\\', '/')).OrderBy(path => path));
+            }
+
+            var versionedOutput = Path.Combine(_tempDir, "zip-versions");
+            var versioned = await engine.RestoreToPointInTimeAsync(job, latest.BackupSetName, new RestoreOptions
+            {
+                TargetDirectory = versionedOutput,
+                SelectedFileVersions = new Dictionary<string, string>
+                {
+                    ["nested\\file.txt"] = full.BackupSetName,
+                    ["keep.txt"] = incremental.BackupSetName
+                }
+            });
+            Assert.True(versioned.Success, versioned.Message);
+            Assert.Equal(2, versioned.RestoredFiles);
+            Assert.Equal("nested value", File.ReadAllText(Path.Combine(versionedOutput, "nested", "file.txt")));
+            Assert.Equal("new version", File.ReadAllText(Path.Combine(versionedOutput, "keep.txt")));
 
             File.WriteAllText(Path.Combine(destination, "existing.txt"), "preserve");
             File.WriteAllText(Path.Combine(destination, "deleted.txt"), "unrelated destination file");
@@ -193,6 +299,7 @@ namespace FtpSysPro.Core.Tests
             {
                 Assert.True(preview.HasCachedArchive);
                 Assert.Equal(2, preview.Files.Count);
+                Assert.Equal(setId, Assert.Single(preview.Catalog.BackupSets).BackupSetId);
                 File.Delete(archivePath);
                 var options = new RestoreOptions { TargetDirectory = output, ZipPassword = "wrong-password",
                     SelectedFiles = { "nested/kept.txt" } };
@@ -202,6 +309,8 @@ namespace FtpSysPro.Core.Tests
 
                 options.ZipPassword = password;
                 options.OverwriteExisting = true;
+                options.SelectedFiles.Clear();
+                options.SelectedFileVersions = new Dictionary<string, string> { ["nested\\kept.txt"] = setId };
                 File.WriteAllText(Path.Combine(output, "nested", "kept.txt"), "previous content");
                 var result = await engine.RestoreCachedZipAsync(preview, options);
                 Assert.True(result.Success);

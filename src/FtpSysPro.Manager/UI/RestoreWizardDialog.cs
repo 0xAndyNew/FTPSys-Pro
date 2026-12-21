@@ -64,12 +64,11 @@ namespace FtpSysPro.Manager.UI
         private Button btnRemoveSubFolder;
         private Button btnClearSubFolder;
         private List<string> _selectedRestoreItems = new List<string>();
+        private bool _allRestoreItemsSelected;
         private ZipRestorePreview _zipPreview;
-        private HashSet<string> _rawFilePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, string> _selectedFileVersions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private System.Threading.CancellationTokenSource _previewCts;
 
-        private bool IsZipSelected => lvBackupSets?.SelectedItems.Count > 0
-            && (lvBackupSets.SelectedItems[0].Tag as BackupSetManifest)?.IsCompressed == true;
         private Dictionary<string, SubFolderStats> _folderStats = new Dictionary<string, SubFolderStats>(StringComparer.OrdinalIgnoreCase);
         private CheckBox chkOverwrite;
         private TextBox txtPassword;
@@ -422,6 +421,7 @@ namespace FtpSysPro.Manager.UI
                 FullRowSelect = true,
                 GridLines = true,
                 MultiSelect = true,
+                ShowItemToolTips = true,
                 HeaderStyle = ColumnHeaderStyle.Nonclickable,
                 Font = new Font("Segoe UI", 9F),
                 BorderStyle = BorderStyle.FixedSingle,
@@ -496,6 +496,8 @@ namespace FtpSysPro.Manager.UI
                 else
                 {
                     _selectedRestoreItems.Clear();
+                    _selectedFileVersions.Clear();
+                    _allRestoreItemsSelected = false;
                     UpdateFolderSelectionDisplay();
                 }
             };
@@ -613,17 +615,23 @@ namespace FtpSysPro.Manager.UI
 
         private void RemoveSelectedSubFolder()
         {
+            if (_allRestoreItemsSelected)
+            {
+                ClearAllSubFolders();
+                return;
+            }
             if (lvSelectiveFolders.SelectedItems.Count > 0)
             {
                 var toRemove = new List<string>();
                 foreach (ListViewItem item in lvSelectiveFolders.SelectedItems)
                 {
-                    toRemove.Add(item.Text);
+                    toRemove.Add((string)item.Tag);
                 }
 
                 foreach (var p in toRemove)
                 {
                     _selectedRestoreItems.RemoveAll(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase));
+                    _selectedFileVersions.Remove(p);
                 }
 
                 UpdateFolderSelectionDisplay();
@@ -631,6 +639,7 @@ namespace FtpSysPro.Manager.UI
             else if (_selectedRestoreItems.Count == 1)
             {
                 _selectedRestoreItems.Clear();
+                _selectedFileVersions.Clear();
                 UpdateFolderSelectionDisplay();
             }
             else if (_selectedRestoreItems.Count > 1)
@@ -646,9 +655,9 @@ namespace FtpSysPro.Manager.UI
 
         private void ClearAllSubFolders()
         {
-            if (_selectedRestoreItems.Count == 0) return;
+            if (_selectedRestoreItems.Count == 0 && !_allRestoreItemsSelected) return;
 
-            if (_selectedRestoreItems.Count > 1)
+            if (_selectedRestoreItems.Count > 1 && !_allRestoreItemsSelected)
             {
                 if (MessageBox.Show(this,
                     Strings.IsVi
@@ -662,15 +671,15 @@ namespace FtpSysPro.Manager.UI
             }
 
             _selectedRestoreItems.Clear();
+            _selectedFileVersions.Clear();
+            _allRestoreItemsSelected = false;
             UpdateFolderSelectionDisplay();
         }
 
         private void UpdateFolderSelectionDisplay()
         {
-            chkSelectiveFolder.Text = IsZipSelected
-                ? (Strings.IsVi ? "Chỉ khôi phục các tệp đã chọn trong ZIP" : "Restore only selected ZIP files")
-                : (Strings.IsVi ? "Chỉ khôi phục tệp và thư mục đã chọn" : "Restore only selected files and folders");
-            btnRestore.Text = chkSelectiveFolder.Checked
+            chkSelectiveFolder.Text = Strings.IsVi ? "Chỉ khôi phục tệp và thư mục đã chọn" : "Restore only selected files and folders";
+            btnRestore.Text = chkSelectiveFolder.Checked && !_allRestoreItemsSelected
                 ? (Strings.IsVi ? "Khôi phục mục đã chọn" : "Restore Selected Items")
                 : (Strings.IsVi ? "Khôi phục toàn bộ" : "Restore All Data");
             lvSelectiveFolders.Items.Clear();
@@ -688,15 +697,31 @@ namespace FtpSysPro.Manager.UI
 
             lvSelectiveFolders.Enabled = true;
             btnBrowseSubFolder.Enabled = true;
-            btnRemoveSubFolder.Enabled = _selectedRestoreItems.Count > 0;
-            btnClearSubFolder.Enabled = _selectedRestoreItems.Count > 0;
+            btnRemoveSubFolder.Enabled = _allRestoreItemsSelected || _selectedRestoreItems.Count > 0;
+            btnClearSubFolder.Enabled = btnRemoveSubFolder.Enabled;
+
+            if (_allRestoreItemsSelected)
+            {
+                var row = new ListViewItem(Strings.IsVi ? "Toàn bộ dữ liệu" : "All data")
+                {
+                    ForeColor = Color.FromArgb(10, 80, 180),
+                    Font = _boldFont
+                };
+                row.SubItems.Add(_folderStats[string.Empty].GetSizeDisplay(Strings.IsVi));
+                lvSelectiveFolders.Items.Add(row);
+                lblSelectedSubFoldersCount.Text = Strings.IsVi ? "Đã chọn toàn bộ" : "All selected";
+                lblSelectedSubFoldersCount.ForeColor = row.ForeColor;
+                return;
+            }
 
             long totalBytes = 0;
             int totalFiles = 0;
 
             foreach (var folder in _selectedRestoreItems)
             {
-                var item = new ListViewItem(folder);
+                var item = new ListViewItem(folder.Replace('/', '\\')) { Tag = folder };
+                if (_selectedFileVersions.TryGetValue(folder, out var backupId))
+                    item.ToolTipText = backupId;
                 item.ForeColor = Color.FromArgb(10, 80, 180);
                 item.Font = _boldFont;
 
@@ -729,8 +754,8 @@ namespace FtpSysPro.Manager.UI
                     ? $" ({FormatBytes(totalBytes)}, {totalFiles:N0} {(Strings.IsVi ? "tệp" : "files")})"
                     : "";
                 lblSelectedSubFoldersCount.Text = Strings.IsVi
-                    ? $"Đã chọn {_selectedRestoreItems.Count} {(IsZipSelected ? "tệp" : "mục")}{summaryStr}"
-                    : $"{_selectedRestoreItems.Count} {(IsZipSelected ? "files" : "items")} selected{summaryStr}";
+                    ? $"Đã chọn {_selectedRestoreItems.Count} tệp{summaryStr}"
+                    : $"{_selectedRestoreItems.Count} files selected{summaryStr}";
                 lblSelectedSubFoldersCount.ForeColor = Color.FromArgb(10, 80, 180);
                 btnRemoveSubFolder.Enabled = true;
                 btnClearSubFolder.Enabled = true;
@@ -764,6 +789,7 @@ namespace FtpSysPro.Manager.UI
                 {
                     var (destination, root, job) = GetPreviewSource();
                     var engine = new RestoreEngine(_configStore);
+                    RestorePointPreview catalog;
                     if (selectedSet.IsCompressed)
                     {
                         if (_zipPreview == null)
@@ -778,57 +804,37 @@ namespace FtpSysPro.Manager.UI
                             _zipPreview = preview;
                         }
 
-                        using (var picker = new ZipFilePickerDialog(_zipPreview.Files, _selectedRestoreItems))
-                        {
-                            if (picker.ShowDialog(this) != DialogResult.OK) return;
-                            _selectedRestoreItems = picker.SelectedFiles;
-                            _folderStats = _zipPreview.Files.ToDictionary(f => f.RelativePath,
-                                f => new SubFolderStats { RelativePath = f.RelativePath, FileCount = 1, SizeBytes = f.SizeBytes },
-                                StringComparer.OrdinalIgnoreCase);
-                        }
+                        catalog = _zipPreview.Catalog;
                     }
                     else
                     {
-                        var files = await engine.PreviewRawFilesAsync(destination, root, selectedSet.BackupSetId,
+                        catalog = await engine.PreviewRawAsync(destination, root, selectedSet.BackupSetId,
                             job, cancellation.Token);
-                        if (cancellation.IsCancellationRequested || IsDisposed || Disposing || !chkSelectiveFolder.Checked)
-                            return;
+                    }
+                    if (cancellation.IsCancellationRequested || IsDisposed || Disposing || !chkSelectiveFolder.Checked)
+                        return;
 
-                        if (files.Count == 0)
-                        {
-                            MessageBox.Show(this, Strings.IsVi ? "Bản sao lưu này không có tệp để chọn." : "This backup contains no files to select.",
-                                Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                            return;
-                        }
+                    if (catalog.Warnings.Count > 0)
+                        MessageBox.Show(this, Strings.IsVi
+                            ? "Không tìm thấy bản Full. Danh sách chỉ gồm dữ liệu từ các bản Incremental hiện có."
+                            : "The Full backup is missing. The list contains data from the available Incremental backups only.",
+                            Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
-                        var filePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        var stats = new Dictionary<string, SubFolderStats>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var file in files)
+                    progressBar.Visible = false;
+                    lblStatus.Text = "";
+                    using (var picker = new RestoreItemPickerDialog(selectedSet.BackupSetId, catalog,
+                        _selectedFileVersions, _allRestoreItemsSelected))
+                    {
+                        if (picker.ShowDialog(this) != DialogResult.OK) return;
+                        _allRestoreItemsSelected = picker.AllDataSelected;
+                        _selectedFileVersions = picker.SelectedVersions;
+                        _selectedRestoreItems = _selectedFileVersions.Keys.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToList();
+                        _folderStats = picker.SelectedStats;
+                        _folderStats[string.Empty] = new SubFolderStats
                         {
-                            var path = file.RelativePath.Replace('/', '\\');
-                            filePaths.Add(path);
-                            for (var item = path; ;)
-                            {
-                                if (!stats.TryGetValue(item, out var entry))
-                                {
-                                    entry = new SubFolderStats { RelativePath = item };
-                                    stats.Add(item, entry);
-                                }
-                                entry.FileCount++;
-                                entry.SizeBytes += file.SizeBytes;
-                                if (item.Length == 0) break;
-                                item = Path.GetDirectoryName(item) ?? string.Empty;
-                            }
-                        }
-
-                        using (var picker = new RestoreItemPickerDialog(selectedSet.BackupSetId, filePaths, _selectedRestoreItems, stats))
-                        {
-                            if (picker.ShowDialog(this) != DialogResult.OK) return;
-                            _selectedRestoreItems = picker.SelectedPaths;
-                            _rawFilePaths = filePaths;
-                            _folderStats = stats;
-                            chkSelectiveFolder.Checked = _selectedRestoreItems.Count > 0;
-                        }
+                            FileCount = catalog.Files.Count,
+                            SizeBytes = catalog.Files.Sum(file => file.SizeBytes)
+                        };
                     }
                     UpdateFolderSelectionDisplay();
                 }
@@ -858,7 +864,8 @@ namespace FtpSysPro.Manager.UI
             _previewCts?.Cancel();
             _zipPreview?.Dispose();
             _zipPreview = null;
-            _rawFilePaths.Clear();
+            _selectedFileVersions.Clear();
+            _allRestoreItemsSelected = false;
         }
 
         private (DestinationConfig Destination, string Root, BackupJob Job) GetPreviewSource()
@@ -1225,7 +1232,7 @@ namespace FtpSysPro.Manager.UI
             if (!ValidateRestoreTarget(txtTargetFolder.Text, out var canonicalTarget))
                 return;
 
-            if (chkSelectiveFolder.Checked && _selectedRestoreItems.Count == 0)
+            if (chkSelectiveFolder.Checked && !_allRestoreItemsSelected && _selectedRestoreItems.Count == 0)
             {
                 MessageBox.Show(this,
                     Strings.IsVi
@@ -1237,25 +1244,23 @@ namespace FtpSysPro.Manager.UI
 
             var selectedSet = (BackupSetManifest)lvBackupSets.SelectedItems[0].Tag;
             var selectedItems = chkSelectiveFolder.Checked ? _selectedRestoreItems : new List<string>();
-            var selectedFiles = selectedItems.Where(path => selectedSet.IsCompressed || _rawFilePaths.Contains(path)).ToList();
-            var selectiveFolders = selectedItems.Where(path => !selectedSet.IsCompressed && !_rawFilePaths.Contains(path)).ToList();
+            var selectedVersions = chkSelectiveFolder.Checked && !_allRestoreItemsSelected
+                ? new Dictionary<string, string>(_selectedFileVersions, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>();
+            bool hasFileSelection = selectedVersions.Count > 0;
 
             string scopeDescription;
             string scopeLog;
-            if (selectedItems.Count == 0)
+            if (_allRestoreItemsSelected || selectedItems.Count == 0)
             {
                 scopeDescription = Strings.IsVi ? "Toàn bộ dữ liệu" : "All data";
                 scopeLog = scopeDescription;
             }
             else
             {
-                var counts = new List<string>();
-                if (selectedFiles.Count > 0)
-                    counts.Add(Strings.IsVi ? $"{selectedFiles.Count:N0} tệp" : $"{selectedFiles.Count:N0} file(s)");
-                if (selectiveFolders.Count > 0)
-                    counts.Add(Strings.IsVi ? $"{selectiveFolders.Count:N0} thư mục" : $"{selectiveFolders.Count:N0} folder(s)");
-                scopeLog = string.Join(", ", counts);
-                scopeDescription = scopeLog + "\n  " + string.Join("\n  ", selectedItems.Take(8).Select(item => $"• {item}"));
+                scopeLog = Strings.IsVi ? $"{selectedItems.Count:N0} tệp" : $"{selectedItems.Count:N0} file(s)";
+                scopeDescription = scopeLog + "\n  " + string.Join("\n  ", selectedItems.Take(8).Select(item =>
+                    selectedVersions.TryGetValue(item, out var backupId) ? $"• {item} [{backupId}]" : $"• {item}"));
                 if (selectedItems.Count > 8)
                     scopeDescription += Strings.IsVi ? $"\n  … và {selectedItems.Count - 8:N0} mục khác" : $"\n  … and {selectedItems.Count - 8:N0} more";
             }
@@ -1264,9 +1269,12 @@ namespace FtpSysPro.Manager.UI
                 ? (Strings.IsVi ? "• Ghi đè tệp hiện có: CÓ (⚠ tệp trùng tên sẽ bị ghi đè)" : "• Overwrite existing files: YES (⚠ existing files will be overwritten)")
                 : (Strings.IsVi ? "• Ghi đè tệp hiện có: KHÔNG (bỏ qua tệp đã tồn tại)" : "• Overwrite existing files: NO (skip existing files)");
 
+            var restoreDescription = selectedVersions.Count > 0
+                ? (Strings.IsVi ? "Mỗi tệp sẽ được lấy từ bản sao lưu đã chọn." : "Each file will be restored from its selected backup.")
+                : (Strings.IsVi ? "Hệ thống sẽ tự động ghép chuỗi Full + Incremental tương ứng." : "The Full + Incremental chain will be applied.");
             var confirmMsg = Strings.IsVi
-                ? $"Chuẩn bị tiến hành phục hồi dữ liệu:\n\n• Điểm phục hồi: {selectedSet.BackupSetId}\n• Phạm vi: {scopeDescription}\n• Thư mục đích: {canonicalTarget}\n{overwriteLine}\n\nHệ thống sẽ tự động ghép chuỗi Full + Incremental tương ứng.\nBạn có muốn tiếp tục không?"
-                : $"Ready to restore data:\n\n• Restore Point: {selectedSet.BackupSetId}\n• Scope: {scopeDescription}\n• Target: {canonicalTarget}\n{overwriteLine}\n\nSystem will automatically reconstruct the Full + Incremental chain.\nDo you want to proceed?";
+                ? $"Chuẩn bị tiến hành phục hồi dữ liệu:\n\n• Điểm phục hồi: {selectedSet.BackupSetId}\n• Phạm vi: {scopeDescription}\n• Thư mục đích: {canonicalTarget}\n{overwriteLine}\n\n{restoreDescription}\nBạn có muốn tiếp tục không?"
+                : $"Ready to restore data:\n\n• Restore Point: {selectedSet.BackupSetId}\n• Scope: {scopeDescription}\n• Target: {canonicalTarget}\n{overwriteLine}\n\n{restoreDescription}\nDo you want to proceed?";
 
             if (MessageBox.Show(this, confirmMsg, Strings.IsVi ? "Xác nhận phục hồi dữ liệu" : "Confirm Data Restoration", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
@@ -1304,9 +1312,7 @@ namespace FtpSysPro.Manager.UI
                     BackupSetId = selectedSet.BackupSetId,
                     TargetDirectory = canonicalTarget,
                     OverwriteExisting = chkOverwrite.Checked,
-                    ZipPasswordProtected = SecretProtector.Protect(txtPassword.Text),
-                    SelectedSubFolder = string.Empty,
-                    SelectedSubFolders = selectiveFolders
+                    ZipPasswordProtected = SecretProtector.Protect(txtPassword.Text)
                 };
 
                 if (rdoJob.Checked && cboJob.SelectedIndex >= 0)
@@ -1332,8 +1338,8 @@ namespace FtpSysPro.Manager.UI
                 RestoreResult result = null;
 
                 // The Manager owns selective file progress, cancellation, and any cached ZIP preview.
-                bool useCachedPreview = selectedFiles.Count > 0 && _zipPreview?.HasCachedArchive == true;
-                bool serviceReachable = selectedFiles.Count == 0 && _pipeClient != null
+                bool useCachedPreview = hasFileSelection && _zipPreview?.HasCachedArchive == true;
+                bool serviceReachable = !hasFileSelection && _pipeClient != null
                     && await _pipeClient.IsServiceAvailableAsync(1000);
                 if (serviceReachable)
                 {
@@ -1368,8 +1374,7 @@ namespace FtpSysPro.Manager.UI
                         TargetDirectory = canonicalTarget,
                         OverwriteExisting = req.OverwriteExisting,
                         ZipPassword = txtPassword.Text,
-                        SelectedSubFolders = selectiveFolders,
-                        SelectedFiles = selectedFiles
+                        SelectedFileVersions = selectedVersions
                     };
 
                     var uiProgress = new Progress<JobProgressInfo>(p =>
@@ -1425,7 +1430,7 @@ namespace FtpSysPro.Manager.UI
 
                 if (IsDisposed || Disposing) return;
 
-                if (selectedFiles.Count > 0 && result?.Success != true)
+                if (hasFileSelection && result?.Success != true)
                     ct.ThrowIfCancellationRequested();
 
                 if (result != null && result.Success)
