@@ -40,7 +40,7 @@ $dotnet = Resolve-DotNet
 
 # Resolve version from Directory.Build.props when not explicitly provided
 $propsPath = Join-Path $ScriptDir "Directory.Build.props"
-$appVersion = "1.4.7"
+$appVersion = "1.4.8"
 if (Test-Path $propsPath) {
     [xml]$propsXml = Get-Content $propsPath -Raw
     $verNode = $propsXml.Project.PropertyGroup.Version | Select-Object -First 1

@@ -27,7 +27,7 @@ namespace FtpSysPro.Manager.UI
         private readonly bool _startMinimized;
         private bool _allowVisible;
 
-        // Cached GDI fonts & icon (disposed in Dispose(bool) to prevent handle leaks)
+        // Cached GDI fonts, icons & tooltip (disposed in Dispose(bool) to prevent handle leaks)
         private Font _uiFont;
         private Font _boldFont;
         private Font _headerFont;
@@ -35,13 +35,11 @@ namespace FtpSysPro.Manager.UI
         private Font _smallBoldFont;
         private Font _italicFont;
         private Icon _appIcon;
+        private UiIcons _icons;
+        private ImageList _tabImages;
+        private ToolTip _toolTip;
 
         private ToolStrip toolStrip;
-        private ToolStripButton btnAdd;
-        private ToolStripButton btnEdit;
-        private ToolStripButton btnClone;
-        private ToolStripButton btnDelete;
-        private ToolStripSeparator sep1;
         private ToolStripButton btnRun;
         private ToolStripButton btnStop;
         private ToolStripSeparator sep2;
@@ -50,8 +48,9 @@ namespace FtpSysPro.Manager.UI
         private ToolStripButton btnSettings;
         private ToolStripButton btnRefresh;
 
-        private DataGridView gridJobs;
+        private JobListControl listJobs;
         private Label lblJobsHeader;
+        private Button btnAddJobHeader;
         private StatusStrip statusStrip;
         private ToolStripStatusLabel lblServiceStatus;
         private ToolStripStatusLabel lblServiceAction;
@@ -71,6 +70,7 @@ namespace FtpSysPro.Manager.UI
         // Tab 1: Task Properties
         private Panel pnlPropHeader;
         private Label lblPropJobName;
+        private Button btnQuickEditJob;
         private Label lblPropJobBadge;
         private DataGridView gridProperties;
         private DataGridViewTextBoxColumn colPropName;
@@ -154,9 +154,11 @@ namespace FtpSysPro.Manager.UI
             _smallFont = new Font("Segoe UI", 8.5F);
             _smallBoldFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
             _italicFont = new Font("Segoe UI", 8.5F, FontStyle.Italic);
+            _icons = new UiIcons();
+            _toolTip = new ToolTip();
 
             Text = $"{Strings.AppName} v{Strings.AppVersion}" + (Program.IsAdministrator() ? Strings.AdministratorBadge : "");
-            Size = new Size(1160, 660);
+            Size = new Size(1180, 680);
             MinimumSize = new Size(960, 540);
             StartPosition = FormStartPosition.CenterScreen;
             Font = _uiFont;
@@ -165,7 +167,8 @@ namespace FtpSysPro.Manager.UI
             try { _appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             Icon = _appIcon ?? SystemIcons.Shield;
 
-            // Modern Flat ToolStrip
+            // Streamlined Modern Flat ToolStrip with Crisp Service Icons
+            // (Add Job moved to Jobs sidebar '+'; Edit/Clone/Delete moved to each job's '...' menu)
             toolStrip = new ToolStrip
             {
                 AutoSize = false,
@@ -173,167 +176,143 @@ namespace FtpSysPro.Manager.UI
                 GripStyle = ToolStripGripStyle.Hidden,
                 Padding = new Padding(10, 5, 10, 5),
                 Font = _uiFont,
+                ImageScalingSize = new Size(16, 16),
                 Renderer = new ModernToolStripRenderer(drawBottomBorder: true)
             };
 
-            btnAdd = CreateToolbarButton("+ " + Strings.Add, _boldFont, UiTheme.AccentBlue);
-            btnEdit = CreateToolbarButton(Strings.Edit, _uiFont, UiTheme.TextPrimary);
-            btnDelete = CreateToolbarButton(Strings.Delete, _uiFont, UiTheme.TextPrimary);
-            btnClone = CreateToolbarButton(Strings.Clone, _uiFont, UiTheme.TextPrimary);
-
-            sep1 = new ToolStripSeparator { Margin = new Padding(4, 0, 4, 0) };
-
-            btnRun = CreateToolbarButton("▶ " + Strings.Run, _boldFont, UiTheme.SuccessGreen);
-            btnStop = CreateToolbarButton("■ " + Strings.Stop, _uiFont, Color.FromArgb(190, 38, 38));
+            btnRun = CreateToolbarButton(Strings.Run, _icons.Play, _boldFont, UiTheme.SuccessGreen);
+            btnStop = CreateToolbarButton(Strings.Stop, _icons.Stop, _uiFont, Color.FromArgb(190, 38, 38));
             btnStop.Enabled = false;
 
-            sep2 = new ToolStripSeparator { Margin = new Padding(4, 0, 4, 0) };
+            sep2 = new ToolStripSeparator { Margin = new Padding(6, 0, 6, 0) };
 
-            btnRestore = CreateToolbarButton(Strings.Restore, _uiFont, UiTheme.TextPrimary);
-            btnLogs = CreateToolbarButton(Strings.Logs, _uiFont, UiTheme.TextPrimary);
-            btnSettings = CreateToolbarButton(Strings.Settings, _uiFont, UiTheme.TextPrimary);
-            btnRefresh = CreateToolbarButton(Strings.Refresh, _uiFont, UiTheme.TextPrimary);
+            btnRestore = CreateToolbarButton(Strings.Restore, _icons.Restore, _uiFont, UiTheme.TextPrimary);
+            btnLogs = CreateToolbarButton(Strings.Logs, _icons.Logs, _uiFont, UiTheme.TextPrimary);
+            btnSettings = CreateToolbarButton(Strings.Settings, _icons.Settings, _uiFont, UiTheme.TextPrimary);
+            btnRefresh = CreateToolbarButton(Strings.Refresh, _icons.Refresh, _uiFont, UiTheme.TextPrimary);
 
             toolStrip.Items.AddRange(new ToolStripItem[] {
-                btnAdd, btnEdit, btnDelete, btnClone,
-                sep1,
                 btnRun, btnStop,
                 sep2,
                 btnRestore, btnLogs, btnSettings, btnRefresh
             });
 
-            // Left Card Header + Jobs Grid
-            var pnlJobsCard = UiTheme.CreateDockedCard();
+            // Left Sidebar: Modern SQLBackupAndFTP-style Jobs Card (Header with '+' + Rich Job Rows with '...')
+            var pnlJobsCard = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = JobListControl.SidebarCanvasBack,
+                Padding = new Padding(1)
+            };
+            pnlJobsCard.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(JobListControl.SidebarHeaderBack, 1))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, pnlJobsCard.Width - 1, pnlJobsCard.Height - 1);
+                }
+            };
+
             var pnlJobsHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 38,
-                BackColor = Color.FromArgb(250, 251, 253),
-                Padding = new Padding(12, 0, 12, 0)
-            };
-            pnlJobsHeader.Paint += (s, e) =>
-            {
-                using (var pen = new Pen(UiTheme.DividerColor, 1))
-                {
-                    e.Graphics.DrawLine(pen, 0, pnlJobsHeader.Height - 1, pnlJobsHeader.Width, pnlJobsHeader.Height - 1);
-                }
+                Height = 46,
+                BackColor = JobListControl.SidebarHeaderBack,
+                Padding = new Padding(14, 0, 0, 0)
             };
             lblJobsHeader = new Label
             {
-                Text = Strings.IsVi ? "Danh sách Job sao lưu" : "Backup Jobs",
+                Text = Strings.IsVi ? "Danh sách Job" : "Jobs",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Font = _boldFont,
-                ForeColor = UiTheme.TextPrimary
+                Font = _headerFont,
+                ForeColor = Color.White
             };
-            pnlJobsHeader.Controls.Add(lblJobsHeader);
+            btnAddJobHeader = new Button
+            {
+                Dock = DockStyle.Right,
+                Width = 46,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = JobListControl.SidebarHeaderBack,
+                Image = _icons.PlusWhite,
+                ImageAlign = ContentAlignment.MiddleCenter,
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            btnAddJobHeader.FlatAppearance.BorderSize = 0;
+            btnAddJobHeader.FlatAppearance.MouseOverBackColor = Color.FromArgb(63, 79, 96);
+            btnAddJobHeader.FlatAppearance.MouseDownBackColor = UiTheme.AccentBlue;
+            btnAddJobHeader.Click += (s, e) => AddNewJob();
+            _toolTip.SetToolTip(btnAddJobHeader, Strings.Add);
 
-            gridJobs = new DataGridView
+            pnlJobsHeader.Controls.Add(lblJobsHeader);
+            pnlJobsHeader.Controls.Add(btnAddJobHeader);
+
+            listJobs = new JobListControl
             {
                 Dock = DockStyle.Fill,
-                AutoGenerateColumns = false,
-                AllowUserToAddRows = false,
-                AllowUserToDeleteRows = false,
-                AllowUserToResizeRows = false,
-                ReadOnly = true,
-                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-                MultiSelect = false,
-                RowHeadersVisible = false
+                IsJobRunning = id => !string.IsNullOrEmpty(id) && _runningJobIds.Contains(id)
             };
-            UiTheme.StyleModernGrid(gridJobs, _uiFont, _smallBoldFont, rowHeight: 34);
-
-            gridJobs.Columns.Add(new DataGridViewTextBoxColumn
-            {
-                Name = "colJobName",
-                HeaderText = Strings.ColJobName,
-                DataPropertyName = "Name",
-                AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                MinimumWidth = 140,
-                DefaultCellStyle = new DataGridViewCellStyle
-                {
-                    Font = _boldFont,
-                    ForeColor = UiTheme.TextPrimary,
-                    SelectionForeColor = Color.FromArgb(12, 52, 98)
-                }
-            });
-            gridJobs.Columns.Add(new DataGridViewTextBoxColumn
-            {
-                Name = "colSize",
-                HeaderText = Strings.ColSize,
-                DataPropertyName = "SizeDisplay",
-                Width = 105,
-                DefaultCellStyle = new DataGridViewCellStyle
-                {
-                    Alignment = DataGridViewContentAlignment.MiddleRight,
-                    ForeColor = UiTheme.TextMuted,
-                    SelectionForeColor = Color.FromArgb(15, 58, 102)
-                }
-            });
-            gridJobs.Columns["colSize"].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
-
-            pnlJobsCard.Controls.Add(gridJobs);
-            pnlJobsCard.Controls.Add(pnlJobsHeader);
-
-            gridJobs.CellDoubleClick += (s, e) =>
-            {
-                if (e.RowIndex < 0) return;
-                EditSelectedJob();
-            };
-            gridJobs.SelectionChanged += (s, e) =>
+            listJobs.SelectedIndexChanged += (s, e) =>
             {
                 if (_suppressSelectionChanged) return;
                 UpdateSelectedJobDetail();
                 SyncRunStopButtonStates();
             };
+            listJobs.JobDoubleClicked += vm => EditSelectedJob();
+            listJobs.JobMenuRequested += (vm, screenPt) => ShowJobActionMenu(vm?.Job, screenPt);
+
+            pnlJobsCard.Controls.Add(listJobs);
+            pnlJobsCard.Controls.Add(pnlJobsHeader);
 
             _jobMenu = new ContextMenuStrip
             {
                 Font = _uiFont,
+                ImageScalingSize = new Size(16, 16),
                 Renderer = new ModernToolStripRenderer()
             };
-            itemRun = new ToolStripMenuItem("▶ " + Strings.Run, null, async (s, e) => await RunSelectedJobAsync());
-            itemStop = new ToolStripMenuItem("■ " + Strings.Stop, null, async (s, e) => await StopSelectedJobAsync()) { Enabled = false };
-            itemEdit = new ToolStripMenuItem(Strings.Edit, null, (s, e) => EditSelectedJob());
-            itemClone = new ToolStripMenuItem(Strings.Clone, null, (s, e) => CloneSelectedJob());
-            itemDelete = new ToolStripMenuItem(Strings.Delete, null, (s, e) => DeleteSelectedJob());
-            itemHistory = new ToolStripMenuItem(Strings.TabHistory, null, (s, e) =>
+            itemEdit = new ToolStripMenuItem(Strings.Edit, _icons.Edit, (s, e) => EditSelectedJob());
+            itemRun = new ToolStripMenuItem(Strings.Run, _icons.Play, async (s, e) => await RunSelectedJobAsync());
+            itemStop = new ToolStripMenuItem(Strings.Stop, _icons.Stop, async (s, e) => await StopSelectedJobAsync()) { Enabled = false };
+            itemClone = new ToolStripMenuItem(Strings.Clone, _icons.Clone, (s, e) => CloneSelectedJob());
+            itemDelete = new ToolStripMenuItem(Strings.Delete, _icons.Delete, (s, e) => DeleteSelectedJob())
+            {
+                ForeColor = Color.FromArgb(190, 38, 38)
+            };
+            itemHistory = new ToolStripMenuItem(Strings.TabHistory, _icons.History, (s, e) =>
             {
                 if (tabRight != null) tabRight.SelectedTab = tabHistory;
             });
-            itemLogs = new ToolStripMenuItem(Strings.ViewJobLog, null, (s, e) =>
+            itemLogs = new ToolStripMenuItem(Strings.ViewJobLog, _icons.Logs, (s, e) =>
             {
                 if (tabRight != null) tabRight.SelectedTab = tabLog;
                 var job = GetSelectedJob();
                 operationLogControl?.SetCurrentJob(job);
             });
             _jobMenu.Items.AddRange(new ToolStripItem[] {
-                itemRun, itemStop, new ToolStripSeparator(),
-                itemEdit, itemClone, itemDelete, new ToolStripSeparator(),
-                itemHistory, itemLogs
+                itemEdit, itemRun, itemStop, itemClone, new ToolStripSeparator(),
+                itemHistory, itemLogs, new ToolStripSeparator(),
+                itemDelete
             });
-            gridJobs.ContextMenuStrip = _jobMenu;
 
-            gridJobs.MouseDown += (s, e) =>
-            {
-                if (e.Button == MouseButtons.Right)
-                {
-                    var hit = gridJobs.HitTest(e.X, e.Y);
-                    if (hit.RowIndex >= 0 && hit.RowIndex < gridJobs.Rows.Count)
-                    {
-                        gridJobs.ClearSelection();
-                        gridJobs.Rows[hit.RowIndex].Selected = true;
-                    }
-                }
-            };
-
-            // Right-side Cobian-style TabControl wrapped in crisp card
+            // Right-side Cobian-style TabControl wrapped in crisp card with service icons
             var pnlRightCard = UiTheme.CreateDockedCard();
+            _tabImages = new ImageList
+            {
+                ImageSize = new Size(16, 16),
+                ColorDepth = ColorDepth.Depth32Bit
+            };
+            _tabImages.Images.Add("props", _icons.Properties);
+            _tabImages.Images.Add("history", _icons.History);
+            _tabImages.Images.Add("log", _icons.Logs);
+            _tabImages.Images.Add("restore", _icons.Restore);
+
             tabRight = new TabControl
             {
                 Dock = DockStyle.Fill,
                 Alignment = TabAlignment.Bottom,
-                Padding = new Point(14, 5),
-                Font = _uiFont
+                Padding = new Point(12, 5),
+                Font = _uiFont,
+                ImageList = _tabImages
             };
 
             // -----------------------------------------------------------------
@@ -342,6 +321,7 @@ namespace FtpSysPro.Manager.UI
             tabProperties = new TabPage
             {
                 Text = Strings.TabTaskProperties,
+                ImageKey = "props",
                 BackColor = Color.White,
                 Padding = new Padding(0)
             };
@@ -349,9 +329,8 @@ namespace FtpSysPro.Manager.UI
             pnlPropHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 58,
-                BackColor = Color.White,
-                Padding = new Padding(16, 8, 16, 8)
+                Height = 62,
+                BackColor = Color.White
             };
 
             lblPropJobName = new Label
@@ -359,21 +338,42 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.NoJobSelected,
                 Font = _headerFont,
                 ForeColor = UiTheme.TextPrimary,
-                Dock = DockStyle.Top,
-                AutoSize = true
+                Location = new Point(16, 9),
+                AutoSize = true,
+                UseMnemonic = false
             };
+
+            btnQuickEditJob = new Button
+            {
+                Size = new Size(28, 28),
+                Location = new Point(180, 8),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                Image = _icons.PencilBlue,
+                ImageAlign = ContentAlignment.MiddleCenter,
+                Cursor = Cursors.Hand,
+                Visible = false,
+                TabStop = false
+            };
+            btnQuickEditJob.FlatAppearance.BorderSize = 0;
+            btnQuickEditJob.FlatAppearance.MouseOverBackColor = UiTheme.AccentBlueSoft;
+            btnQuickEditJob.FlatAppearance.MouseDownBackColor = Color.FromArgb(215, 234, 252);
+            btnQuickEditJob.Click += (s, e) => EditSelectedJob();
+            _toolTip.SetToolTip(btnQuickEditJob, Strings.Edit);
 
             lblPropJobBadge = new Label
             {
                 Text = "",
                 Font = _smallFont,
                 ForeColor = UiTheme.SuccessGreen,
-                Dock = DockStyle.Bottom,
-                AutoSize = true
+                Location = new Point(16, 37),
+                AutoSize = true,
+                UseMnemonic = false
             };
 
-            pnlPropHeader.Controls.Add(lblPropJobBadge);
             pnlPropHeader.Controls.Add(lblPropJobName);
+            pnlPropHeader.Controls.Add(btnQuickEditJob);
+            pnlPropHeader.Controls.Add(lblPropJobBadge);
 
             var pnlPropDivider = new Panel
             {
@@ -394,17 +394,18 @@ namespace FtpSysPro.Manager.UI
                 MultiSelect = false,
                 AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells
             };
-            UiTheme.StyleModernGrid(gridProperties, _uiFont, _smallBoldFont, rowHeight: 30);
+            UiTheme.StyleModernGrid(gridProperties, _uiFont, _smallBoldFont, rowHeight: 32);
             gridProperties.DefaultCellStyle.SelectionBackColor = Color.FromArgb(245, 248, 252);
             gridProperties.DefaultCellStyle.SelectionForeColor = UiTheme.TextPrimary;
             gridProperties.DefaultCellStyle.Padding = new Padding(14, 6, 14, 6);
             gridProperties.ColumnHeadersDefaultCellStyle.Padding = new Padding(14, 0, 14, 0);
+            gridProperties.CellPainting += GridProperties_CellPainting;
 
             colPropName = new DataGridViewTextBoxColumn
             {
                 Name = "colPropName",
                 HeaderText = Strings.ColProperty,
-                Width = 210,
+                Width = 232,
                 ReadOnly = true
             };
             colPropName.DefaultCellStyle.Font = _boldFont;
@@ -435,6 +436,7 @@ namespace FtpSysPro.Manager.UI
             tabHistory = new TabPage
             {
                 Text = Strings.TabHistory,
+                ImageKey = "history",
                 BackColor = Color.White,
                 Padding = new Padding(0)
             };
@@ -544,6 +546,7 @@ namespace FtpSysPro.Manager.UI
             tabLog = new TabPage
             {
                 Text = Strings.TabLog,
+                ImageKey = "log",
                 BackColor = Color.White,
                 Padding = new Padding(0)
             };
@@ -557,6 +560,7 @@ namespace FtpSysPro.Manager.UI
             tabRestoreLog = new TabPage
             {
                 Text = Strings.TabRestoreLog,
+                ImageKey = "restore",
                 BackColor = Color.White,
                 Padding = new Padding(0)
             };
@@ -669,10 +673,6 @@ namespace FtpSysPro.Manager.UI
             Controls.Add(statusStrip);
 
             // Wire events
-            btnAdd.Click += (s, e) => AddNewJob();
-            btnEdit.Click += (s, e) => EditSelectedJob();
-            btnClone.Click += (s, e) => CloneSelectedJob();
-            btnDelete.Click += (s, e) => DeleteSelectedJob();
             btnRun.Click += async (s, e) => await RunSelectedJobAsync();
             btnStop.Click += async (s, e) => await StopSelectedJobAsync();
             btnRestore.Click += (s, e) => OpenRestoreWizard();
@@ -698,16 +698,70 @@ namespace FtpSysPro.Manager.UI
             };
         }
 
-        private static ToolStripButton CreateToolbarButton(string text, Font font, Color foreColor)
+        private static ToolStripButton CreateToolbarButton(string text, Image icon, Font font, Color foreColor)
         {
-            return new ToolStripButton(text)
+            return new ToolStripButton(text, icon)
             {
-                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                DisplayStyle = ToolStripItemDisplayStyle.ImageAndText,
+                TextImageRelation = TextImageRelation.ImageBeforeText,
+                ImageAlign = ContentAlignment.MiddleLeft,
+                ImageScaling = ToolStripItemImageScaling.None,
                 Font = font,
                 ForeColor = foreColor,
-                Padding = new Padding(9, 4, 9, 4),
+                Padding = new Padding(9, 4, 10, 4),
                 Margin = new Padding(2, 2, 2, 2)
             };
+        }
+
+        private void ShowJobActionMenu(BackupJob job, Point screenPoint)
+        {
+            if (job == null || _jobMenu == null) return;
+            string name = string.IsNullOrWhiteSpace(job.Name) ? Strings.DefaultNewJobName(1) : job.Name;
+            string displayName = name.Length > 28 ? name.Substring(0, 27) + "…" : name;
+
+            if (itemEdit != null) itemEdit.Text = Strings.IsVi ? $"Mở & chỉnh sửa \"{displayName}\"" : $"Edit {displayName}";
+            if (itemRun != null) itemRun.Text = Strings.IsVi ? $"Chạy \"{displayName}\" ngay" : $"Run {displayName} now";
+            if (itemStop != null) itemStop.Text = Strings.IsVi ? $"Dừng \"{displayName}\"" : $"Stop {displayName}";
+            if (itemClone != null) itemClone.Text = Strings.IsVi ? $"Nhân bản \"{displayName}\"" : $"Clone {displayName}";
+            if (itemDelete != null) itemDelete.Text = Strings.IsVi ? $"Xóa \"{displayName}\"" : $"Delete {displayName}";
+
+            SyncRunStopButtonStates();
+            _jobMenu.Show(screenPoint);
+        }
+
+        private void GridProperties_CellPainting(object sender, DataGridViewCellPaintingEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != 0) return;
+
+            e.PaintBackground(e.ClipBounds, true);
+
+            // Bottom hairline divider
+            using (var pen = new Pen(gridProperties.GridColor, 1))
+            {
+                e.Graphics.DrawLine(pen, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
+            }
+
+            var row = gridProperties.Rows[e.RowIndex];
+            var icon = row.Tag as Image;
+            int textX = e.CellBounds.Left + 14;
+            if (icon != null)
+            {
+                int iconY = e.CellBounds.Top + (e.CellBounds.Height - 16) / 2;
+                e.Graphics.DrawImage(icon, e.CellBounds.Left + 12, iconY, 16, 16);
+                textX = e.CellBounds.Left + 36;
+            }
+
+            string label = e.FormattedValue?.ToString() ?? string.Empty;
+            var textRect = new Rectangle(textX, e.CellBounds.Top, Math.Max(10, e.CellBounds.Right - textX - 8), e.CellBounds.Height);
+            TextRenderer.DrawText(
+                e.Graphics,
+                label,
+                e.CellStyle.Font ?? _boldFont,
+                textRect,
+                e.CellStyle.ForeColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            e.Handled = true;
         }
 
         private void ApplyLanguage()
@@ -733,28 +787,19 @@ namespace FtpSysPro.Manager.UI
             Text = $"{Strings.AppName} v{Strings.AppVersion}" + (Program.IsAdministrator() ? Strings.AdministratorBadge : "");
 
             // ToolStrip buttons
-            if (btnAdd != null) btnAdd.Text = "+ " + Strings.Add;
-            if (btnEdit != null) btnEdit.Text = Strings.Edit;
-            if (btnDelete != null) btnDelete.Text = Strings.Delete;
-            if (btnClone != null) btnClone.Text = Strings.Clone;
-            if (btnRun != null) btnRun.Text = "▶ " + Strings.Run;
-            if (btnStop != null) btnStop.Text = "■ " + Strings.Stop;
+            if (btnRun != null) btnRun.Text = Strings.Run;
+            if (btnStop != null) btnStop.Text = Strings.Stop;
             if (btnRestore != null) btnRestore.Text = Strings.Restore;
             if (btnLogs != null) btnLogs.Text = Strings.Logs;
             if (btnSettings != null) btnSettings.Text = Strings.Settings;
             if (btnRefresh != null) btnRefresh.Text = Strings.Refresh;
-            if (lblJobsHeader != null) lblJobsHeader.Text = Strings.IsVi ? "Danh sách Job sao lưu" : "Backup Jobs";
-
-            // Grid Column Headers
-            if (gridJobs != null)
-            {
-                if (gridJobs.Columns["colJobName"] != null) gridJobs.Columns["colJobName"].HeaderText = Strings.ColJobName;
-                if (gridJobs.Columns["colSize"] != null) gridJobs.Columns["colSize"].HeaderText = Strings.ColSize;
-            }
+            if (lblJobsHeader != null) lblJobsHeader.Text = Strings.IsVi ? "Danh sách Job" : "Jobs";
+            if (btnAddJobHeader != null && _toolTip != null) _toolTip.SetToolTip(btnAddJobHeader, Strings.Add);
+            if (btnQuickEditJob != null && _toolTip != null) _toolTip.SetToolTip(btnQuickEditJob, Strings.Edit);
 
             // Context Menu Items
-            if (itemRun != null) itemRun.Text = "▶ " + Strings.Run;
-            if (itemStop != null) itemStop.Text = "■ " + Strings.Stop;
+            if (itemRun != null) itemRun.Text = Strings.Run;
+            if (itemStop != null) itemStop.Text = Strings.Stop;
             if (itemEdit != null) itemEdit.Text = Strings.Edit;
             if (itemClone != null) itemClone.Text = Strings.Clone;
             if (itemDelete != null) itemDelete.Text = Strings.Delete;
@@ -826,9 +871,7 @@ namespace FtpSysPro.Manager.UI
 
         private BackupJob GetSelectedJob()
         {
-            if (gridJobs.SelectedRows.Count == 0) return null;
-            var viewItem = gridJobs.SelectedRows[0].DataBoundItem as JobViewModel;
-            return viewItem?.Job;
+            return listJobs?.SelectedViewModel?.Job;
         }
 
         private async void AddNewJob()
@@ -1140,6 +1183,7 @@ namespace FtpSysPro.Manager.UI
             if (btnStop != null) btnStop.Enabled = _isServiceConnected && selectedIsRunning;
             if (itemRun != null) itemRun.Enabled = _isServiceConnected && hasSelection && !selectedIsRunning;
             if (itemStop != null) itemStop.Enabled = _isServiceConnected && selectedIsRunning;
+            listJobs?.Invalidate();
         }
 
         private async Task PeriodicCheckAsync()
@@ -1366,28 +1410,10 @@ namespace FtpSysPro.Manager.UI
             _suppressSelectionChanged = true;
             try
             {
-                if (_currentConfig?.Jobs == null || _currentConfig.Jobs.Count == 0)
-                {
-                    gridJobs.DataSource = new List<JobViewModel>();
-                }
-                else
-                {
-                    var list = _currentConfig.Jobs.Select(j => new JobViewModel(j)).ToList();
-                    gridJobs.DataSource = list;
-
-                    if (!string.IsNullOrEmpty(previousId))
-                    {
-                        foreach (DataGridViewRow row in gridJobs.Rows)
-                        {
-                            if (row.DataBoundItem is JobViewModel vm && vm.Job?.Id == previousId)
-                            {
-                                gridJobs.ClearSelection();
-                                row.Selected = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+                var list = (_currentConfig?.Jobs ?? new List<BackupJob>())
+                    .Select(j => new JobViewModel(j))
+                    .ToList();
+                listJobs?.SetJobs(list, previousId);
             }
             finally
             {
@@ -1401,8 +1427,8 @@ namespace FtpSysPro.Manager.UI
 
         private void UpdateSelectedJobDetail()
         {
-            var job = GetSelectedJob();
-            var vm = (gridJobs.SelectedRows.Count > 0) ? gridJobs.SelectedRows[0].DataBoundItem as JobViewModel : null;
+            var vm = listJobs?.SelectedViewModel;
+            var job = vm?.Job;
 
             UpdateSelectedJobProperties(job, vm);
             operationLogControl?.SetCurrentJob(job);
@@ -1414,10 +1440,11 @@ namespace FtpSysPro.Manager.UI
             }
         }
 
-        private void AddPropertyRow(string name, string value, bool boldValue = false, Color? valueColor = null)
+        private void AddPropertyRow(Image icon, string name, string value, bool boldValue = false, Color? valueColor = null)
         {
             int rowIdx = gridProperties.Rows.Add(name, value);
             var row = gridProperties.Rows[rowIdx];
+            row.Tag = icon;
             if (boldValue)
             {
                 row.Cells[1].Style.Font = _boldFont;
@@ -1437,50 +1464,59 @@ namespace FtpSysPro.Manager.UI
             {
                 lblPropJobName.Text = Strings.NoJobSelected;
                 lblPropJobBadge.Text = "";
-                AddPropertyRow(Strings.PropTaskName, "-");
+                if (btnQuickEditJob != null) btnQuickEditJob.Visible = false;
+                AddPropertyRow(_icons?.Server, Strings.PropTaskName, "-");
                 gridProperties.ResumeLayout();
                 return;
             }
 
-            // 1. Header
+            // 1. Header + inline quick Edit pencil button
             lblPropJobName.Text = job.Name ?? string.Empty;
+            if (btnQuickEditJob != null)
+            {
+                btnQuickEditJob.Visible = true;
+                btnQuickEditJob.Location = new Point(lblPropJobName.Right + 6, lblPropJobName.Top - 1);
+            }
             string statusStr = vm != null ? vm.StatusDisplay : Strings.StatusIdle;
             lblPropJobBadge.Text = $"● {(job.Enabled ? Strings.BadgeEnabled : Strings.BadgeDisabled)}  •  {Strings.BackupMode}: {(job.BackupType == BackupType.Full ? Strings.ModeFull : Strings.ModeIncremental)}  •  {statusStr}";
-            lblPropJobBadge.ForeColor = job.Enabled ? Color.FromArgb(30, 120, 50) : Color.Gray;
+            lblPropJobBadge.ForeColor = job.Enabled ? UiTheme.SuccessGreen : UiTheme.TextMuted;
 
-            // 2. Cobian Property | Value rows (with bold styling on key items)
-            AddPropertyRow(Strings.PropTaskName, job.Name ?? Strings.NoneOrEmpty, boldValue: true);
-            AddPropertyRow(Strings.PropTaskId, job.Id ?? "-");
-            AddPropertyRow(Strings.PropEnabled, job.Enabled ? Strings.Yes : Strings.No);
-            AddPropertyRow(Strings.PropBackupType, job.BackupType == BackupType.Full ? Strings.ModeFull : Strings.ModeIncremental, boldValue: true);
+            // 2. Service Property | Value rows with crisp icons for every service item
+            AddPropertyRow(_icons?.Server, Strings.PropTaskName, job.Name ?? Strings.NoneOrEmpty, boldValue: true);
+            AddPropertyRow(_icons?.TagId, Strings.PropTaskId, job.Id ?? "-");
+            AddPropertyRow(job.Enabled ? _icons?.CheckCircle : _icons?.WarningCircle, Strings.PropEnabled, job.Enabled ? Strings.Yes : Strings.No);
+            AddPropertyRow(_icons?.Database, Strings.PropBackupType, job.BackupType == BackupType.Full ? Strings.ModeFull : Strings.ModeIncremental, boldValue: true);
 
             string sourcesText = (job.SourceDirectories != null && job.SourceDirectories.Count > 0)
                 ? string.Join(Environment.NewLine, job.SourceDirectories)
                 : Strings.NoneOrEmpty;
-            AddPropertyRow(Strings.PropSource, sourcesText, boldValue: true, valueColor: UiTheme.AccentBlue);
+            AddPropertyRow(_icons?.Folder, Strings.PropSource, sourcesText, boldValue: true, valueColor: UiTheme.AccentBlue);
 
             string sourceSizeText = job.SourceSizeBytes > 0
                 ? $"{JobViewModel.FormatBytes(job.SourceSizeBytes)} ({job.SourceFileCount:N0} {Strings.FilesUnit})"
                 : (job.SourceDirectories != null && job.SourceDirectories.Count > 0 ? Strings.DetailNotScannedOrZero : "-");
-            AddPropertyRow(Strings.PropSourceSize, sourceSizeText, boldValue: true);
+            AddPropertyRow(_icons?.HardDrive, Strings.PropSourceSize, sourceSizeText, boldValue: true);
 
-            AddPropertyRow(Strings.PropDestination, vm != null ? vm.DestinationDisplay : "-", boldValue: true, valueColor: UiTheme.AccentBlue);
-            AddPropertyRow(Strings.PropVss, (job.Integrity?.EnableVss == true) ? Strings.Yes : Strings.No);
+            Image destIcon = (job.Destination != null && (job.Destination.Type == DestinationType.Ftp || job.Destination.Type == DestinationType.Sftp))
+                ? _icons?.Cloud
+                : _icons?.Folder;
+            AddPropertyRow(destIcon, Strings.PropDestination, vm != null ? vm.DestinationDisplay : "-", boldValue: true, valueColor: UiTheme.AccentBlue);
+            AddPropertyRow(_icons?.Shield, Strings.PropVss, (job.Integrity?.EnableVss == true) ? Strings.Yes : Strings.No);
 
             string compText = (job.Compression != null && job.Compression.Enabled)
                 ? Strings.DetailZipLevel(job.Compression.Level)
                 : Strings.DirectCopyUncompressed;
-            AddPropertyRow(Strings.PropCompression, compText);
+            AddPropertyRow(_icons?.Archive, Strings.PropCompression, compText);
 
             string encText = (job.Compression != null && job.Compression.EncryptWithPassword)
                 ? Strings.EncryptedAes256
                 : Strings.NotEncrypted;
-            AddPropertyRow(Strings.PropEncryption, encText);
+            AddPropertyRow(_icons?.Lock, Strings.PropEncryption, encText);
 
             string schedText = (job.Schedules != null && job.Schedules.Count > 0)
                 ? string.Join(Environment.NewLine, job.Schedules.Select(s => JobEditDialog.FormatScheduleDetail(s)))
                 : Strings.ScheduleManualOnly;
-            AddPropertyRow(Strings.PropSchedule, schedText);
+            AddPropertyRow(_icons?.Calendar, Strings.PropSchedule, schedText);
 
             string retText = Strings.RetentionKeepAllText;
             if (job.Retention != null)
@@ -1497,30 +1533,33 @@ namespace FtpSysPro.Manager.UI
                     retText += " | " + Strings.RetentionAutoFullSummary(job.Retention.FullBackupEveryNIncrementals);
                 }
             }
-            AddPropertyRow(Strings.PropRetention, retText);
+            AddPropertyRow(_icons?.Retention, Strings.PropRetention, retText);
 
             string alertText = (job.Notification != null && job.Notification.Enabled && job.Notification.Recipients != null && job.Notification.Recipients.Count > 0)
                 ? $"{Strings.Yes} ({string.Join(", ", job.Notification.Recipients)})"
                 : Strings.AlertDisabled;
-            AddPropertyRow(Strings.PropAlert, alertText);
+            AddPropertyRow(_icons?.Mail, Strings.PropAlert, alertText);
 
             string retryText = (job.Integrity != null) ? Strings.RetryCountText(job.Integrity.NetworkRetryCount) : "-";
-            AddPropertyRow(Strings.PropNetworkRetry, retryText);
+            AddPropertyRow(_icons?.Refresh, Strings.PropNetworkRetry, retryText);
 
             string lastRunText = job.LastRunUtc.HasValue
                 ? $"{job.LastRunUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
                 : Strings.NeverExecuted;
-            AddPropertyRow(Strings.PropLastRun, lastRunText);
+            AddPropertyRow(_icons?.History, Strings.PropLastRun, lastRunText);
 
             string lastResultText = !string.IsNullOrWhiteSpace(job.LastMessage)
                 ? job.LastMessage
                 : (job.LastRunUtc.HasValue ? statusStr : "-");
-            AddPropertyRow(Strings.PropLastResult, lastResultText, boldValue: true);
+            Image resultIcon = job.LastStatus == JobExecutionStatus.Failed ? _icons?.ErrorCircle
+                : job.LastStatus == JobExecutionStatus.Warning ? _icons?.WarningCircle
+                : _icons?.CheckCircle;
+            AddPropertyRow(resultIcon, Strings.PropLastResult, lastResultText, boldValue: true);
 
             string nextRunText = job.NextRunUtc.HasValue
                 ? job.NextRunUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
                 : Strings.ScheduleManualOnly;
-            AddPropertyRow(Strings.PropNextRun, nextRunText);
+            AddPropertyRow(_icons?.Calendar, Strings.PropNextRun, nextRunText);
 
             gridProperties.CurrentCell = null;
             gridProperties.ClearSelection();
@@ -1750,6 +1789,9 @@ namespace FtpSysPro.Manager.UI
                 _smallBoldFont?.Dispose();
                 _italicFont?.Dispose();
                 _appIcon?.Dispose();
+                _tabImages?.Dispose();
+                _icons?.Dispose();
+                _toolTip?.Dispose();
             }
             base.Dispose(disposing);
         }
