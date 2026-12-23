@@ -195,7 +195,27 @@ namespace FtpSysPro.Core.Tests
         }
 
         [Fact]
-        public void RetentionPolicy_LegacyJsonWithoutAutoFullFields_DeserializesWithSafeDefaults()
+        public async Task ExecuteBackupAsync_ZeroIncrementalsThreshold_DisablesAutoFullRotation()
+        {
+            var store = new ConfigStore(_configDir);
+            var engine = new BackupEngine(store);
+            var job = CreateIncrementalJob(autoFull: true, everyNIncr: 0, keepFullCount: 5);
+
+            File.WriteAllText(Path.Combine(_sourceDir, "z1.txt"), "1");
+            var r1 = await engine.ExecuteBackupAsync(job, BackupType.Incremental);
+            Assert.Equal(BackupType.Full, r1.BackupType);
+
+            File.WriteAllText(Path.Combine(_sourceDir, "z2.txt"), "2");
+            var r2 = await engine.ExecuteBackupAsync(job, BackupType.Incremental);
+            Assert.Equal(BackupType.Incremental, r2.BackupType);
+
+            File.WriteAllText(Path.Combine(_sourceDir, "z3.txt"), "3");
+            var r3 = await engine.ExecuteBackupAsync(job, BackupType.Incremental);
+            Assert.Equal(BackupType.Incremental, r3.BackupType);
+        }
+
+        [Fact]
+        public void RetentionPolicy_LegacyJsonWithoutAutoFullFields_DeserializesWithAutoFullEnabledDefault()
         {
             const string legacyJson = "{\"Type\":0,\"KeepFullCount\":6,\"KeepDays\":30}";
             var policy = JsonConvert.DeserializeObject<RetentionPolicy>(legacyJson);
@@ -203,7 +223,7 @@ namespace FtpSysPro.Core.Tests
             Assert.NotNull(policy);
             Assert.Equal(RetentionType.KeepFullCount, policy.Type);
             Assert.Equal(6, policy.KeepFullCount);
-            Assert.False(policy.AutoFullAfterIncrementals);
+            Assert.True(policy.AutoFullAfterIncrementals);
             Assert.Equal(6, policy.FullBackupEveryNIncrementals);
         }
     }

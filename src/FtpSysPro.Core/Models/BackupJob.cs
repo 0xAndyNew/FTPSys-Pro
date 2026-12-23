@@ -156,7 +156,7 @@ namespace FtpSysPro.Core.Models
         public RetentionType Type { get; set; } = RetentionType.KeepFullCount;
         public int KeepFullCount { get; set; } = 5;
         public int KeepDays { get; set; } = 30;
-        public bool AutoFullAfterIncrementals { get; set; } = false;
+        public bool AutoFullAfterIncrementals { get; set; } = true;
         public int FullBackupEveryNIncrementals { get; set; } = 6;
     }
 

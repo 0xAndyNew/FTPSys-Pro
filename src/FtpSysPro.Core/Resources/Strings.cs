@@ -134,11 +134,11 @@ namespace FtpSysPro.Core.Resources
         public static string RetentionKeepDays => IsVi ? "Duy trì các điểm phục hồi trong số ngày gần nhất:" : "Keep restore points within the last:";
         public static string RetentionKeepAll => IsVi ? "Lưu giữ vĩnh viễn toàn bộ điểm phục hồi (không tự động xóa)" : "Keep all restore points permanently (no auto deletion)";
         public static string AutoFullSectionTitle => IsVi ? "Xoay vòng bản Full định kỳ (Sao lưu gia tăng)" : "Periodic Full Backup Rotation (Incremental Mode)";
-        public static string AutoFullAfterIncr => IsVi ? "Tự động chạy lại 1 bản Full mới sau mỗi:" : "Automatically run a new Full backup after every:";
-        public static string AutoFullIncrUnit => IsVi ? "bản Incremental" : "Incremental backups";
+        public static string AutoFullAfterIncr => IsVi ? "Tự động chạy lại 1 bản Full mới sau mỗi:" : "Run a new Full backup after every:";
+        public static string AutoFullIncrUnit => IsVi ? "bản Incremental (0 = tắt)" : "Incremental backups (0 = disabled)";
         public static string AutoFullHint => IsVi
-            ? "Giúp tự động mở chuỗi Full mới để chính sách lưu giữ ở trên có thể tự xóa chuỗi cũ và giải phóng dung lượng."
-            : "Automatically starts a new Full chain so the retention policy above can prune old chains and free up storage.";
+            ? "Đặt > 0 để tự động mở chuỗi Full mới giúp chính sách lưu giữ ở trên tự xóa chuỗi cũ (nhập 0 nếu muốn giữ 1 chuỗi duy nhất, không tự xoay vòng)."
+            : "Set > 0 to automatically start a new Full chain so the retention policy above can prune old chains (set 0 to disable auto Full rotation).";
         public static string RetentionAutoFullSummary(int n) => IsVi
             ? $"Tự động Full sau mỗi {n} bản Incr"
             : $"Auto Full every {n} Incr";
