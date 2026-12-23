@@ -751,7 +751,7 @@ namespace FtpSysPro.Manager.UI
                     return;
                 }
 
-                Process.Start("notepad.exe", $"\"{_activeFilePath}\"");
+                Process.Start(new ProcessStartInfo("notepad.exe", $"\"{_activeFilePath}\"") { UseShellExecute = true });
             }
             catch (Exception ex)
             {

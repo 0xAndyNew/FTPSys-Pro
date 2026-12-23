@@ -1,7 +1,7 @@
 # FTPSys-Pro 🛡️
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%207%20SP1%20%E2%86%92%2011%20%7C%20Server%202008%20R2%20%E2%86%92%202025-blue.svg)](https://dotnet.microsoft.com/)
-[![Framework](https://img.shields.io/badge/.NET%20Framework-4.8%20AnyCPU-brightgreen.svg)](https://dotnet.microsoft.com/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20%7C%20Server%202012%20R2%20%E2%86%92%202025%20(x64)-blue.svg)](https://dotnet.microsoft.com/)
+[![Framework](https://img.shields.io/badge/.NET-8.0%20Self--Contained%20win--x64-brightgreen.svg)](https://dotnet.microsoft.com/)
 [![Service](https://img.shields.io/badge/Architecture-Windows%20Service%20%2B%20Tray%20Manager-purple.svg)]()
 [![Security](https://img.shields.io/badge/Security-DPAPI%20%2B%20AES--256%20%2B%20TLS%201.2%2F1.3-red.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
@@ -165,28 +165,29 @@
 ## 🚀 Hướng dẫn cài đặt & Biên dịch
 
 ### 1. Yêu cầu hệ thống
-- **Hệ điều hành**: Windows 7 SP1, Windows 8.1, Windows 10, Windows 11; Windows Server 2008 R2, 2012, 2016, 2019, 2022, 2025.
-- **Runtime**: Microsoft .NET Framework 4.8 (mặc định đã có trên Windows 10 version 1903 trở lên và Windows Server 2019 trở lên).
+- **Hệ điều hành**: Windows 10, Windows 11; Windows Server 2012 R2, 2016, 2019, 2022, 2025 (phiên bản **64-bit / x64**). *(Không hỗ trợ Windows 7 và Windows Server 2008 R2)*.
+- **Runtime**: **Không yêu cầu cài đặt sẵn .NET Framework hay .NET Runtime** (ứng dụng đã được đóng gói sẵn **.NET 8 Self-Contained win-x64** bên trong bộ cài đặt).
 
 ### 2. Biên dịch từ mã nguồn (Build from source)
-Yêu cầu máy tính có cài đặt [.NET SDK](https://dotnet.microsoft.com/download) (hỗ trợ .NET Framework 4.8):
+Yêu cầu máy tính biên dịch có cài đặt [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0):
 
 ```powershell
 # Di chuyển vào thư mục dự án
-cd D:\ftpsyspro
+cd D:\FTPSys-Pro
 
-# Chạy script tự động restore NuGet, build Release và chạy Unit Tests
+# Chạy script tự động restore NuGet, build Release, chạy Unit Tests, publish self-contained và đóng gói Setup
 .\build.ps1
 ```
 
 Script sẽ tự động:
 1. Dọn sạch bản build cũ và restore toàn bộ gói NuGet phụ thuộc (`FluentFTP`, `SSH.NET 2026.0.1`, `SharpZipLib`, `MailKit 4.16.0`, `Newtonsoft.Json`, `Serilog`).
-2. Biên dịch Solution ở cấu hình `Release AnyCPU` (64-bit, `Prefer32Bit=false`).
-3. Chạy toàn bộ bộ kiểm thử tự động xUnit (87 tests).
-4. Tự động đóng gói bộ cài đặt `dist\FTPSys_Pro_Setup_v1.3.5.exe` bằng Inno Setup (nếu máy có Inno Setup 6).
+2. Biên dịch Solution ở cấu hình `Release` trên `.NET 8 (net8.0-windows)`.
+3. Chạy toàn bộ bộ kiểm thử tự động xUnit (99 tests).
+4. Publish bản **Self-Contained `win-x64`** (kèm sẵn runtime .NET 8) vào `dist\publish\win-x64\`.
+5. Tự động đóng gói bộ cài đặt `dist\FTPSys_Pro_Setup_v1.4.0.exe` bằng Inno Setup (nếu máy có Inno Setup 6).
 
 ### 3. Cài đặt bộ phần mềm hoàn chỉnh
-1. Chạy file cài đặt `FTPSys_Pro_Setup_v1.3.5.exe` bằng quyền Administrator.
+1. Chạy file cài đặt `FTPSys_Pro_Setup_v1.4.0.exe` bằng quyền Administrator.
 2. Trình cài đặt sẽ:
    - Cài đặt các file nhị phân vào thư mục `C:\Program Files\FTPSys Pro\`.
    - Khóa quyền thư mục dữ liệu `C:\ProgramData\FtpSysPro\` chỉ dành cho `SYSTEM` và `Administrators`.

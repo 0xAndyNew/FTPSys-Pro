@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using ICSharpCode.SharpZipLib.Zip;
 
@@ -16,6 +17,11 @@ namespace FtpSysPro.Core.Compression
 
     public static class ZipArchiveHelper
     {
+        static ZipArchiveHelper()
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        }
+
         private const long ProgressReportByteThreshold = 1024 * 1024; // 1 MB
         private const long ProgressReportIntervalMs = 150;
 

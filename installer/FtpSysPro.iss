@@ -3,7 +3,10 @@
 
 #define MyAppName "FTPSys Pro"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.5"
+  #define MyAppVersion "1.4.0"
+#endif
+#ifndef PublishDir
+  #define PublishDir "..\dist\publish\win-x64"
 #endif
 #define MyAppPublisher "0xAndyNew"
 #define MyAppURL "https://github.com/0xAndyNew/FTPSys-Pro"
@@ -27,7 +30,9 @@ OutputBaseFilename=FTPSys_Pro_Setup_v{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=6.3
 CloseApplications=yes
 RestartApplications=no
 
@@ -42,10 +47,14 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "{commonappdata}\FtpSysPro"; Permissions: admins-full
 Name: "{commonappdata}\FtpSysPro\logs"; Permissions: admins-full
 
+[InstallDelete]
+; Clean legacy .NET Framework 4.8 configuration files when upgrading from older versions
+Type: files; Name: "{app}\FtpSysPro.Manager.exe.config"
+Type: files; Name: "{app}\FtpSysPro.Service.exe.config"
+
 [Files]
-; Core, Service, and Manager output binaries from Release build (exclude debug symbols & XML docs)
-Source: "..\src\FtpSysPro.Service\bin\Release\net48\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml"; Flags: replacesameversion recursesubdirs createallsubdirs
-Source: "..\src\FtpSysPro.Manager\bin\Release\net48\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml"; Flags: replacesameversion recursesubdirs createallsubdirs
+; Self-contained .NET 8 (win-x64) output containing Core, Service, Manager, and shared .NET 8 runtime
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml"; Flags: replacesameversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
@@ -77,24 +86,6 @@ Type: files; Name: "{app}\*.InstallLog"
 Type: files; Name: "{app}\*.InstallState"
 
 [Code]
-// Check .NET Framework 4.8 presence
-function IsDotNet48Detected(): Boolean;
-var
-  Success: Boolean;
-  Install: Cardinal;
-  Release: Cardinal;
-begin
-  Success := RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full', 'Install', Install);
-  if Success and (Install = 1) then
-  begin
-    Success := RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full', 'Release', Release);
-    // Release >= 528040 means .NET 4.8 or later
-    Result := Success and (Release >= 528040);
-  end
-  else
-    Result := False;
-end;
-
 // Check if a process is still running using tasklist
 function IsProcessRunning(const ExeName: String): Boolean;
 var
@@ -125,21 +116,6 @@ begin
     Exec('taskkill.exe', '/F /IM {#MyServiceExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Sleep(500);
   end;
-end;
-
-function InitializeSetup(): Boolean;
-begin
-  if not IsDotNet48Detected() then
-  begin
-    SuppressibleMsgBox(
-      'Máy tính của bạn chưa có Microsoft .NET Framework 4.8 trở lên.' + #13#10 +
-      'Vui lòng tải và cài đặt .NET Framework 4.8 từ trang chủ Microsoft trước khi cài đặt FTPSys Pro.' + #13#10 + #13#10 +
-      'Microsoft .NET Framework 4.8 is required. Please install it before running setup.',
-      mbCriticalError, MB_OK, IDOK);
-    Result := False;
-  end
-  else
-    Result := True;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

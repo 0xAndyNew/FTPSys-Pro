@@ -219,7 +219,7 @@ namespace FtpSysPro.Core.Ipc
             // Never fail-open without PipeSecurity: always enforce strict ACL.
             var pipeSecurity = BuildPipeSecurity(_restrictToAdmins);
 
-            return new NamedPipeServerStream(
+            return NamedPipeServerStreamAcl.Create(
                 _pipeName,
                 PipeDirection.InOut,
                 NamedPipeServerStream.MaxAllowedServerInstances,

@@ -99,7 +99,7 @@ namespace FtpSysPro.Core.Config
 
                 try
                 {
-                    mutex = new Mutex(false, "Global\\FtpSysPro_Cfg_" + _mutexSuffix, out _, mutexSec);
+                    mutex = MutexAcl.Create(false, "Global\\FtpSysPro_Cfg_" + _mutexSuffix, out _, mutexSec);
                 }
                 catch (UnauthorizedAccessException)
                 {

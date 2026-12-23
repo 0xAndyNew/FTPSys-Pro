@@ -21,9 +21,26 @@ function Assert-LastExitCode([string]$StepName) {
     }
 }
 
+function Resolve-DotNet {
+    $cmd = Get-Command "dotnet" -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+
+    $candidates = @(
+        "$env:ProgramFiles\dotnet\dotnet.exe",
+        "$env:USERPROFILE\.dotnet\dotnet.exe",
+        "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
+    )
+    foreach ($p in $candidates) {
+        if (Test-Path $p) { return $p }
+    }
+    throw "Khong tim thay .NET 8 SDK (dotnet.exe). Vui long cai dat .NET 8 SDK."
+}
+
+$dotnet = Resolve-DotNet
+
 # Resolve version from Directory.Build.props when not explicitly provided
 $propsPath = Join-Path $ScriptDir "Directory.Build.props"
-$appVersion = "1.3.5"
+$appVersion = "1.4.0"
 if (Test-Path $propsPath) {
     [xml]$propsXml = Get-Content $propsPath -Raw
     $verNode = $propsXml.Project.PropertyGroup.Version | Select-Object -First 1
@@ -37,20 +54,33 @@ Write-Host "==========================================================" -Foregro
 Write-Host "  FTPSys Pro: Build, Package & Push to GitHub ($Version)  " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-# 1. Clean, Restore, Build & Test
-Write-Host "`n[1/4] Bien dich solution va chay test..." -ForegroundColor Yellow
-dotnet clean FtpSysPro.sln -c Release
+# 1. Clean, Restore, Build, Test & Self-Contained Publish
+Write-Host "`n[1/4] Bien dich solution (.NET 8), chay test va publish self-contained..." -ForegroundColor Yellow
+& $dotnet clean FtpSysPro.sln -c Release
 Assert-LastExitCode "dotnet clean"
 
-dotnet restore FtpSysPro.sln
+& $dotnet restore FtpSysPro.sln
 Assert-LastExitCode "dotnet restore"
 
-dotnet build FtpSysPro.sln -c Release --no-restore
+& $dotnet build FtpSysPro.sln -c Release --no-restore
 Assert-LastExitCode "dotnet build"
 
-dotnet test tests\FtpSysPro.Core.Tests\FtpSysPro.Core.Tests.csproj -c Release --no-build --verbosity normal
+& $dotnet test tests\FtpSysPro.Core.Tests\FtpSysPro.Core.Tests.csproj -c Release --no-build --verbosity normal
 Assert-LastExitCode "dotnet test"
-Write-Host "Build & Test thanh cong!" -ForegroundColor Green
+
+$distDir = Join-Path $ScriptDir "dist"
+$publishDir = Join-Path $distDir "publish\win-x64"
+if (Test-Path $publishDir) {
+    Remove-Item -Path $publishDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
+
+& $dotnet publish src\FtpSysPro.Service\FtpSysPro.Service.csproj -c Release -r win-x64 --self-contained true -o $publishDir
+Assert-LastExitCode "dotnet publish Service"
+
+& $dotnet publish src\FtpSysPro.Manager\FtpSysPro.Manager.csproj -c Release -r win-x64 --self-contained true -o $publishDir
+Assert-LastExitCode "dotnet publish Manager"
+Write-Host "Build, Test & Publish Self-Contained thanh cong!" -ForegroundColor Green
 
 # 2. Build Inno Setup Installer
 if (-not $SkipInstaller) {
@@ -77,12 +107,11 @@ if (-not $SkipInstaller) {
     }
 
     Write-Host "Tim thay Inno Setup: $iscc" -ForegroundColor Gray
-    $distDir = Join-Path $ScriptDir "dist"
     if (Test-Path $distDir) {
         Get-ChildItem -Path $distDir -Filter "*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
-    & $iscc "/DMyAppVersion=$appVersion" "installer\FtpSysPro.iss"
+    & $iscc "/DMyAppVersion=$appVersion" "/DPublishDir=$publishDir" "installer\FtpSysPro.iss"
     Assert-LastExitCode "Inno Setup (ISCC.exe)"
 
     Write-Host "Da tao bo cai dat thanh cong trong dist\:" -ForegroundColor Green

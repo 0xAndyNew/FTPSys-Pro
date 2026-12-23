@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Configuration.Install;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Security.Principal;
 using System.ServiceProcess;
 using System.Threading;
@@ -430,7 +428,19 @@ namespace FtpSysPro.Service
 
             try
             {
-                var exePath = Assembly.GetExecutingAssembly().Location;
+                var exePath = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(exePath))
+                {
+                    using (var currentProc = Process.GetCurrentProcess())
+                    {
+                        exePath = currentProc.MainModule?.FileName;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(exePath))
+                {
+                    Console.Error.WriteLine("Unable to resolve service executable path.");
+                    return 1;
+                }
                 var scPath = Path.Combine(Environment.SystemDirectory, "sc.exe");
                 bool exists = ServiceController.GetServices()
                     .Any(s => string.Equals(s.ServiceName, FtpSysProWindowsService.ServiceNameConst, StringComparison.OrdinalIgnoreCase));
@@ -510,30 +520,6 @@ namespace FtpSysPro.Service
                 p.WaitForExit(30000);
                 return p.ExitCode;
             }
-        }
-    }
-
-    [System.ComponentModel.RunInstaller(true)]
-    public class ProjectInstaller : Installer
-    {
-        public ProjectInstaller()
-        {
-            var processInstaller = new ServiceProcessInstaller
-            {
-                Account = ServiceAccount.LocalSystem
-            };
-
-            var serviceInstaller = new ServiceInstaller
-            {
-                ServiceName = FtpSysProWindowsService.ServiceNameConst,
-                DisplayName = FtpSysProWindowsService.DisplayNameConst,
-                Description = "FtpSysPro automated folder backup service with FTP, SFTP and Local support.",
-                StartType = ServiceStartMode.Automatic,
-                DelayedAutoStart = false
-            };
-
-            Installers.Add(processInstaller);
-            Installers.Add(serviceInstaller);
         }
     }
 }

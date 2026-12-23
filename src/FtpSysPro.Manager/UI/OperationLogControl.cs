@@ -1001,7 +1001,7 @@ namespace FtpSysPro.Manager.UI
             {
                 try
                 {
-                    using (Process.Start("notepad.exe", $"\"{path}\"")) { }
+                    using (Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = true })) { }
                 }
                 catch (Exception ex)
                 {
@@ -1028,11 +1028,11 @@ namespace FtpSysPro.Manager.UI
 
                 if (!string.IsNullOrEmpty(_activeFilePath) && File.Exists(_activeFilePath))
                 {
-                    using (Process.Start("explorer.exe", $"/select,\"{_activeFilePath}\"")) { }
+                    using (Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{_activeFilePath}\"") { UseShellExecute = true })) { }
                 }
                 else
                 {
-                    using (Process.Start("explorer.exe", $"\"{jobsLogDir}\"")) { }
+                    using (Process.Start(new ProcessStartInfo("explorer.exe", $"\"{jobsLogDir}\"") { UseShellExecute = true })) { }
                 }
             }
             catch (Exception ex)
