@@ -116,7 +116,7 @@ namespace FtpSysPro.Manager.UI
 
         // Compression
         private CheckBox chkCompressionEnabled;
-        private GroupBox grpZip;
+        private Panel grpZip;
         private ComboBox cboCompressionLevel;
         private CheckBox chkEncryptZip;
         private TextBox txtZipPassword;
@@ -133,7 +133,7 @@ namespace FtpSysPro.Manager.UI
         // Retention
         private Panel pnlRetentionModeBanner;
         private Label lblRetentionModeTitle;
-        private GroupBox grpRetention;
+        private Panel grpRetention;
         private RadioButton rbKeepFullCount;
         private NumericUpDown numKeepFullCount;
         private Label lblKeepFullCountSuffix;
@@ -141,7 +141,7 @@ namespace FtpSysPro.Manager.UI
         private NumericUpDown numKeepDays;
         private Label lblKeepDaysSuffix;
         private RadioButton rbKeepAll;
-        private GroupBox grpAutoFull;
+        private Panel grpAutoFull;
         private Label lblAutoFullAfterIncr;
         private NumericUpDown numFullEveryNIncr;
         private Label lblFullEveryNIncrSuffix;
@@ -187,31 +187,33 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponents()
         {
-            _uiFont = new Font("Segoe UI", 9F);
+            _uiFont = new Font("Segoe UI", 9.5F);
             _stepBoldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
             _stepRegularFont = new Font("Segoe UI", 8.5F, FontStyle.Regular);
             _finishBoldFont = new Font("Segoe UI", 9.5F, FontStyle.Bold);
 
             Text = _isNew ? (Strings.AppName + " - " + Strings.Add) : (Strings.AppName + " - " + Strings.Edit);
-            Size = new Size(760, 650);
-            MinimumSize = new Size(760, 650);
+            Size = new Size(760, 610);
+            MinimumSize = new Size(760, 610);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             Font = _uiFont;
+            BackColor = UiTheme.CanvasBack;
+            ForeColor = UiTheme.TextPrimary;
 
             // Stepper top banner
             pnlStepHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 46,
-                BackColor = Color.FromArgb(240, 244, 248),
-                Padding = new Padding(6, 5, 6, 5)
+                Height = 48,
+                BackColor = UiTheme.HeaderBack,
+                Padding = new Padding(10, 6, 10, 6)
             };
             pnlStepHeader.Paint += (s, e) =>
             {
-                using (var pen = new Pen(Color.FromArgb(218, 224, 233), 1))
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
                 {
                     e.Graphics.DrawLine(pen, 0, pnlStepHeader.Height - 1, pnlStepHeader.Width, pnlStepHeader.Height - 1);
                 }
@@ -223,7 +225,8 @@ namespace FtpSysPro.Manager.UI
                 Dock = DockStyle.Fill,
                 ColumnCount = 7,
                 RowCount = 1,
-                Margin = new Padding(0)
+                Margin = new Padding(0),
+                BackColor = UiTheme.HeaderBack
             };
             for (int i = 0; i < 7; i++)
             {
@@ -240,10 +243,10 @@ namespace FtpSysPro.Manager.UI
                     Dock = DockStyle.Fill,
                     FlatStyle = FlatStyle.Flat,
                     Cursor = Cursors.Hand,
-                    Margin = new Padding(2)
+                    Margin = new Padding(2, 1, 2, 1)
                 };
                 _stepButtons[i].FlatAppearance.BorderSize = 1;
-                _stepButtons[i].FlatAppearance.BorderColor = Color.FromArgb(210, 218, 228);
+                _stepButtons[i].FlatAppearance.BorderColor = UiTheme.CardBorder;
                 _stepButtons[i].Click += (s, e) => GoToStep(stepIdx);
                 tblSteps.Controls.Add(_stepButtons[i], i, 0);
             }
@@ -270,13 +273,13 @@ namespace FtpSysPro.Manager.UI
             var pnlBottom = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 56,
-                BackColor = Color.FromArgb(245, 247, 250),
-                Padding = new Padding(15, 0, 15, 0)
+                Height = 58,
+                BackColor = UiTheme.HeaderBack,
+                Padding = new Padding(20, 0, 20, 0)
             };
             pnlBottom.Paint += (s, e) =>
             {
-                using (var pen = new Pen(Color.FromArgb(218, 224, 233), 1))
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
                 {
                     e.Graphics.DrawLine(pen, 0, 0, pnlBottom.Width, 0);
                 }
@@ -285,10 +288,10 @@ namespace FtpSysPro.Manager.UI
             lblStepCounter = new Label
             {
                 Text = Strings.StepIndicator(0, 7) + ": " + GetStepDescriptions()[0],
-                Location = new Point(15, 18),
+                Location = new Point(20, 19),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(40, 60, 80)
+                Font = _stepBoldFont,
+                ForeColor = UiTheme.TextPrimary
             };
 
             var pnlActionButtons = new FlowLayoutPanel
@@ -298,21 +301,18 @@ namespace FtpSysPro.Manager.UI
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
-                Padding = new Padding(0, 11, 12, 0)
+                Padding = new Padding(0, 12, 8, 0),
+                BackColor = UiTheme.HeaderBack
             };
 
             btnBack = new Button
             {
                 Text = Strings.Back,
-                Size = new Size(95, 34),
+                Size = new Size(96, 34),
                 Enabled = false,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(238, 242, 246),
-                ForeColor = Color.FromArgb(60, 70, 80),
-                Font = new Font("Segoe UI", 9F),
                 Margin = new Padding(0, 0, 8, 0)
             };
-            btnBack.FlatAppearance.BorderColor = Color.FromArgb(205, 212, 220);
+            UiTheme.StyleSecondaryButton(btnBack, _uiFont);
             btnBack.Click += (s, e) =>
             {
                 if (tabControl.SelectedIndex > 0)
@@ -322,14 +322,10 @@ namespace FtpSysPro.Manager.UI
             btnNext = new Button
             {
                 Text = Strings.Next,
-                Size = new Size(110, 34),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(0, 120, 215),
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Size = new Size(108, 34),
                 Margin = new Padding(0, 0, 8, 0)
             };
-            btnNext.FlatAppearance.BorderSize = 0;
+            UiTheme.StylePrimaryButton(btnNext, _stepBoldFont);
             btnNext.Click += (s, e) =>
             {
                 int current = tabControl.SelectedIndex;
@@ -343,14 +339,10 @@ namespace FtpSysPro.Manager.UI
             btnSave = new Button
             {
                 Text = Strings.Save,
-                Size = new Size(95, 34),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(240, 243, 246),
-                ForeColor = Color.FromArgb(60, 70, 80),
-                Font = new Font("Segoe UI", 9F),
+                Size = new Size(104, 34),
                 Margin = new Padding(0, 0, 8, 0)
             };
-            btnSave.FlatAppearance.BorderColor = Color.FromArgb(205, 212, 220);
+            UiTheme.StyleAccentOutlineButton(btnSave, _stepBoldFont);
             btnSave.Click += (s, e) =>
             {
                 if (SaveData())
@@ -364,14 +356,10 @@ namespace FtpSysPro.Manager.UI
             {
                 Text = Strings.Cancel,
                 DialogResult = DialogResult.Cancel,
-                Size = new Size(85, 34),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(80, 80, 80),
-                Font = new Font("Segoe UI", 9F),
+                Size = new Size(88, 34),
                 Margin = new Padding(0)
             };
-            btnCancel.FlatAppearance.BorderColor = Color.FromArgb(205, 212, 220);
+            UiTheme.StyleSecondaryButton(btnCancel, _uiFont);
 
             pnlActionButtons.Controls.Add(btnBack);
             pnlActionButtons.Controls.Add(btnNext);
@@ -668,21 +656,24 @@ namespace FtpSysPro.Manager.UI
                 {
                     if (i == current)
                     {
-                        _stepButtons[i].BackColor = Color.FromArgb(0, 102, 204);
+                        _stepButtons[i].BackColor = UiTheme.AccentBlue;
                         _stepButtons[i].ForeColor = Color.White;
                         _stepButtons[i].Font = _stepBoldFont;
+                        _stepButtons[i].FlatAppearance.BorderColor = UiTheme.AccentBlue;
                     }
                     else if (i < current)
                     {
-                        _stepButtons[i].BackColor = Color.FromArgb(232, 245, 233);
-                        _stepButtons[i].ForeColor = Color.FromArgb(46, 125, 50);
+                        _stepButtons[i].BackColor = UiTheme.SuccessSoft;
+                        _stepButtons[i].ForeColor = UiTheme.SuccessGreen;
                         _stepButtons[i].Font = _stepRegularFont;
+                        _stepButtons[i].FlatAppearance.BorderColor = UiTheme.SuccessBorder;
                     }
                     else
                     {
-                        _stepButtons[i].BackColor = Color.FromArgb(245, 247, 250);
-                        _stepButtons[i].ForeColor = Color.FromArgb(100, 110, 120);
+                        _stepButtons[i].BackColor = UiTheme.CanvasBack;
+                        _stepButtons[i].ForeColor = UiTheme.TextMuted;
                         _stepButtons[i].Font = _stepRegularFont;
+                        _stepButtons[i].FlatAppearance.BorderColor = UiTheme.CardBorder;
                     }
                 }
             }
@@ -710,22 +701,19 @@ namespace FtpSysPro.Manager.UI
             {
                 if (isLastStep)
                 {
-                    btnSave.Text = "✔ " + Strings.Finish;
-                    btnSave.Size = new Size(130, 34);
-                    btnSave.BackColor = Color.FromArgb(40, 167, 69);
+                    btnSave.Text = "✓ " + Strings.Finish;
+                    btnSave.Size = new Size(132, 34);
+                    btnSave.BackColor = UiTheme.SuccessGreen;
                     btnSave.ForeColor = Color.White;
                     btnSave.Font = _finishBoldFont;
                     btnSave.FlatAppearance.BorderSize = 0;
+                    btnSave.FlatAppearance.MouseOverBackColor = Color.FromArgb(18, 112, 48);
                 }
                 else
                 {
                     btnSave.Text = Strings.Save;
-                    btnSave.Size = new Size(95, 34);
-                    btnSave.BackColor = Color.FromArgb(240, 243, 246);
-                    btnSave.ForeColor = Color.FromArgb(60, 70, 80);
-                    btnSave.Font = _uiFont;
-                    btnSave.FlatAppearance.BorderSize = 1;
-                    btnSave.FlatAppearance.BorderColor = Color.FromArgb(205, 212, 220);
+                    btnSave.Size = new Size(104, 34);
+                    UiTheme.StyleAccentOutlineButton(btnSave, _stepBoldFont);
                 }
             }
 
@@ -735,88 +723,106 @@ namespace FtpSysPro.Manager.UI
 
         private TabPage CreateGeneralTab()
         {
-            var page = new TabPage(Strings.TabGeneral) { Padding = new Padding(15) };
+            var page = new TabPage(Strings.TabGeneral) { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
 
-            var lblName = new Label { Text = Strings.JobName, Location = new Point(15, 20), AutoSize = true };
-            txtName = new TextBox { Location = new Point(15, 42), Width = 450 };
+            var cardInfo = UiTheme.CreateCard(20, 16, 696, 198);
+            var lblInfoTitle = UiTheme.CreateSectionTitle(Strings.IsVi ? "Thông tin chung" : "General Information", 20, 14, _stepBoldFont);
+            var divInfo = UiTheme.CreateDivider(20, 42, 656);
 
-            var lblDesc = new Label { Text = Strings.JobDescription, Location = new Point(15, 80), AutoSize = true };
-            txtDescription = new TextBox { Location = new Point(15, 102), Width = 685, Height = 75, Multiline = true };
+            var lblName = UiTheme.CreateFieldLabel(Strings.JobName, 20, 58, _uiFont, 150);
+            txtName = new TextBox { Location = new Point(178, 56), Width = 498 };
 
-            chkEnabled = new CheckBox { Text = Strings.JobEnabled, Location = new Point(15, 195), AutoSize = true, Checked = true };
+            var lblDesc = UiTheme.CreateFieldLabel(Strings.JobDescription, 20, 96, _uiFont, 150);
+            txtDescription = new TextBox { Location = new Point(178, 94), Width = 498, Height = 62, Multiline = true, ScrollBars = ScrollBars.Vertical };
 
-            var grpMode = new GroupBox
+            chkEnabled = new CheckBox
             {
-                Text = Strings.BackupMode,
-                Location = new Point(15, 230),
-                Size = new Size(685, 95),
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Text = Strings.JobEnabled,
+                Location = new Point(178, 166),
+                AutoSize = true,
+                Checked = true,
+                ForeColor = UiTheme.TextPrimary
             };
+
+            cardInfo.Controls.AddRange(new Control[] { lblInfoTitle, divInfo, lblName, txtName, lblDesc, txtDescription, chkEnabled });
+
+            var cardMode = UiTheme.CreateCard(20, 228, 696, 120);
+            var lblModeTitle = UiTheme.CreateSectionTitle(Strings.BackupMode, 20, 14, _stepBoldFont);
+            var divMode = UiTheme.CreateDivider(20, 42, 656);
 
             rbModeIncremental = new RadioButton
             {
                 Text = Strings.ModeIncremental,
-                Location = new Point(20, 26),
+                Location = new Point(20, 54),
                 AutoSize = true,
                 Checked = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Regular)
+                Font = _uiFont,
+                ForeColor = UiTheme.TextPrimary
             };
 
             rbModeFull = new RadioButton
             {
                 Text = Strings.ModeFull,
-                Location = new Point(20, 56),
+                Location = new Point(20, 84),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Regular)
+                Font = _uiFont,
+                ForeColor = UiTheme.TextPrimary
             };
 
             rbModeIncremental.CheckedChanged += (s, e) => { if (rbModeIncremental.Checked) UpdateRetentionUI(); };
             rbModeFull.CheckedChanged += (s, e) => { if (rbModeFull.Checked) UpdateRetentionUI(); };
 
-            grpMode.Controls.AddRange(new Control[] { rbModeIncremental, rbModeFull });
+            cardMode.Controls.AddRange(new Control[] { lblModeTitle, divMode, rbModeIncremental, rbModeFull });
 
-            page.Controls.AddRange(new Control[] { lblName, txtName, lblDesc, txtDescription, chkEnabled, grpMode });
+            page.Controls.AddRange(new Control[] { cardInfo, cardMode });
             return page;
         }
 
         private TabPage CreateSourcesTab()
         {
-            var page = new TabPage(Strings.TabSources) { Padding = new Padding(15) };
+            var page = new TabPage(Strings.TabSources) { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
 
-            var lblSources = new Label
-            {
-                Text = Strings.IsVi
-                    ? "Danh sách dữ liệu nguồn cần sao lưu (Thư mục, Ổ đĩa hoặc Mạng UNC):"
-                    : "Backup sources to protect (Directories, Drives, or UNC Network Shares):",
-                Location = new Point(15, 15),
-                AutoSize = true
-            };
+            var card = UiTheme.CreateCard(20, 16, 696, 366);
+
+            var lblSources = UiTheme.CreateSectionTitle(
+                Strings.IsVi
+                    ? "Danh sách dữ liệu nguồn cần sao lưu (Thư mục, Ổ đĩa hoặc Mạng UNC)"
+                    : "Backup sources to protect (Directories, Drives, or UNC Network Shares)",
+                20, 14, _stepBoldFont);
+
             lvSources = new ListView
             {
-                Location = new Point(15, 38),
-                Size = new Size(490, 190),
+                Location = new Point(20, 44),
+                Size = new Size(498, 202),
                 View = View.Details,
                 FullRowSelect = true,
                 GridLines = true,
                 MultiSelect = false,
+                BorderStyle = BorderStyle.FixedSingle,
                 HeaderStyle = ColumnHeaderStyle.Nonclickable
             };
-            lvSources.Columns.Add(Strings.IsVi ? "Đường dẫn nguồn" : "Source Path", 330);
-            lvSources.Columns.Add(Strings.IsVi ? "Dung lượng" : "Size", 140);
+            lvSources.Columns.Add(Strings.IsVi ? "Đường dẫn nguồn" : "Source Path", 356);
+            lvSources.Columns.Add(Strings.IsVi ? "Dung lượng" : "Size", 136);
 
-            var btnAddFolder = new Button { Text = "📁 " + (Strings.IsVi ? "Thêm thư mục..." : "Add Folder..."), Location = new Point(515, 38), Size = new Size(160, 28) };
-            var btnAddDrive = new Button { Text = "💾 " + (Strings.IsVi ? "Thêm ổ đĩa..." : "Add Drive..."), Location = new Point(515, 71), Size = new Size(160, 28) };
-            var btnAddPath = new Button { Text = "✏ " + (Strings.IsVi ? "Nhập đường dẫn..." : "Enter Path..."), Location = new Point(515, 104), Size = new Size(160, 28) };
-            var btnRemove = new Button { Text = "🗑 " + (Strings.IsVi ? "Xóa mục chọn" : "Remove"), Location = new Point(515, 137), Size = new Size(160, 28) };
-            var btnClear = new Button { Text = "❌ " + (Strings.IsVi ? "Xóa tất cả" : "Clear All"), Location = new Point(515, 170), Size = new Size(160, 28) };
+            var btnAddFolder = new Button { Text = "+ " + (Strings.IsVi ? "Thêm thư mục..." : "Add Folder..."), Location = new Point(530, 44), Size = new Size(146, 32) };
+            var btnAddDrive = new Button { Text = "+ " + (Strings.IsVi ? "Thêm ổ đĩa..." : "Add Drive..."), Location = new Point(530, 84), Size = new Size(146, 32) };
+            var btnAddPath = new Button { Text = Strings.IsVi ? "Nhập đường dẫn..." : "Enter Path...", Location = new Point(530, 124), Size = new Size(146, 32) };
+            var btnRemove = new Button { Text = Strings.IsVi ? "Xóa mục chọn" : "Remove Selected", Location = new Point(530, 164), Size = new Size(146, 32) };
+            var btnClear = new Button { Text = Strings.IsVi ? "Xóa tất cả" : "Clear All", Location = new Point(530, 204), Size = new Size(146, 32) };
+
+            UiTheme.StyleAccentOutlineButton(btnAddFolder, _uiFont);
+            UiTheme.StyleSecondaryButton(btnAddDrive, _uiFont);
+            UiTheme.StyleSecondaryButton(btnAddPath, _uiFont);
+            UiTheme.StyleSecondaryButton(btnRemove, _uiFont);
+            UiTheme.StyleSecondaryButton(btnClear, _uiFont);
 
             lblSourceSummary = new Label
             {
                 Text = Strings.TotalSourceSize + $" 0 B (0 {Strings.FilesUnit})",
-                Location = new Point(15, 235),
+                Location = new Point(20, 256),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                ForeColor = Color.DarkBlue
+                Font = _stepBoldFont,
+                ForeColor = UiTheme.AccentBlue
             };
 
             btnAddFolder.Click += (s, e) =>
@@ -869,7 +875,7 @@ namespace FtpSysPro.Manager.UI
                         foreach (var di in driveItems)
                         {
                             string drivePath = di.Path;
-                            driveMenu.Items.Add(new ToolStripMenuItem($"💾 {di.Label}", null, (s2, e2) =>
+                            driveMenu.Items.Add(new ToolStripMenuItem(di.Label, null, (s2, e2) =>
                             {
                                 AddSourceItem(drivePath);
                                 UpdateSourceSummary();
@@ -966,15 +972,14 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            var lblExclude = new Label
-            {
-                Text = Strings.IsVi
+            var divSources = UiTheme.CreateDivider(20, 288, 656);
+
+            var lblExclude = UiTheme.CreateFieldLabel(
+                Strings.IsVi
                     ? "Mẫu tệp tin loại trừ (phân cách bằng dấu phẩy, vd: *.tmp, ~$*, Thumbs.db):"
                     : "Exclude patterns (comma separated, e.g. *.tmp, ~$*, Thumbs.db):",
-                Location = new Point(15, 265),
-                AutoSize = true
-            };
-            txtExcludePatterns = new TextBox { Location = new Point(15, 288), Width = 500 };
+                20, 300, _uiFont);
+            txtExcludePatterns = new TextBox { Location = new Point(20, 326), Width = 656 };
 
             _debounceTimer = new Timer { Interval = 600 };
             _debounceTimer.Tick += (s, e) =>
@@ -989,7 +994,8 @@ namespace FtpSysPro.Manager.UI
                 _debounceTimer.Start();
             };
 
-            page.Controls.AddRange(new Control[] { lblSources, lvSources, btnAddFolder, btnAddDrive, btnAddPath, btnRemove, btnClear, lblSourceSummary, lblExclude, txtExcludePatterns });
+            card.Controls.AddRange(new Control[] { lblSources, lvSources, btnAddFolder, btnAddDrive, btnAddPath, btnRemove, btnClear, lblSourceSummary, divSources, lblExclude, txtExcludePatterns });
+            page.Controls.Add(card);
             return page;
         }
 
@@ -1157,22 +1163,24 @@ namespace FtpSysPro.Manager.UI
 
         private TabPage CreateDestinationTab()
         {
-            var page = new TabPage(Strings.TabDestination) { Padding = new Padding(15) };
+            var page = new TabPage(Strings.TabDestination) { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
 
-            var lblType = new Label { Text = Strings.DestType, Location = new Point(15, 15), AutoSize = true };
-            cboDestType = new ComboBox { Location = new Point(15, 38), Width = 350, DropDownStyle = ComboBoxStyle.DropDownList };
+            var cardType = UiTheme.CreateCard(20, 16, 696, 56);
+            var lblType = UiTheme.CreateFieldLabel(Strings.DestType, 20, 17, _uiFont, 165);
+            cboDestType = new ComboBox { Location = new Point(192, 15), Width = 484, DropDownStyle = ComboBoxStyle.DropDownList };
             cboDestType.Items.Add(Strings.DestLocal);
             cboDestType.Items.Add(Strings.DestFtp);
             cboDestType.Items.Add(Strings.DestSftp);
             cboDestType.SelectedIndex = 0;
+            cardType.Controls.AddRange(new Control[] { lblType, cboDestType });
 
             pnlLocal = CreateLocalPanel();
             pnlFtp = CreateFtpPanel();
             pnlSftp = CreateSftpPanel();
 
-            pnlLocal.Location = new Point(15, 80);
-            pnlFtp.Location = new Point(15, 80);
-            pnlSftp.Location = new Point(15, 80);
+            pnlLocal.Location = new Point(20, 84);
+            pnlFtp.Location = new Point(20, 84);
+            pnlSftp.Location = new Point(20, 84);
 
             cboDestType.SelectedIndexChanged += (s, e) =>
             {
@@ -1181,18 +1189,21 @@ namespace FtpSysPro.Manager.UI
                 pnlSftp.Visible = cboDestType.SelectedIndex == 2;
             };
 
-            page.Controls.AddRange(new Control[] { lblType, cboDestType, pnlLocal, pnlFtp, pnlSftp });
+            page.Controls.AddRange(new Control[] { cardType, pnlLocal, pnlFtp, pnlSftp });
             return page;
         }
 
         private Panel CreateLocalPanel()
         {
-            var pnl = new Panel { Size = new Size(685, 320), Visible = true };
+            var pnl = UiTheme.CreateCard(20, 84, 696, 336);
+            pnl.Visible = true;
 
-            var lblPath = new Label { Text = Strings.DestPath, Location = new Point(0, 5), AutoSize = true };
-            txtLocalPath = new TextBox { Location = new Point(0, 28), Width = 440 };
-            var btnBrowse = new Button { Text = "📁 " + Strings.Browse, Location = new Point(450, 26), Size = new Size(100, 27) };
-            var btnDrive = new Button { Text = "💾 " + (Strings.IsVi ? "Ổ đĩa..." : "Drives..."), Location = new Point(555, 26), Size = new Size(90, 27) };
+            var lblPath = UiTheme.CreateFieldLabel(Strings.DestPath, 20, 18, _uiFont);
+            txtLocalPath = new TextBox { Location = new Point(20, 44), Width = 446 };
+            var btnBrowse = new Button { Text = Strings.Browse, Location = new Point(476, 42), Size = new Size(96, 28) };
+            var btnDrive = new Button { Text = Strings.IsVi ? "Ổ đĩa..." : "Drives...", Location = new Point(580, 42), Size = new Size(96, 28) };
+            UiTheme.StyleSecondaryButton(btnBrowse, _uiFont);
+            UiTheme.StyleSecondaryButton(btnDrive, _uiFont);
 
             btnBrowse.Click += (s, e) =>
             {
@@ -1240,7 +1251,7 @@ namespace FtpSysPro.Manager.UI
                         foreach (var di in driveItems)
                         {
                             string path = di.Path;
-                            menu.Items.Add(new ToolStripMenuItem($"💾 {di.Label}", null, (s2, e2) => txtLocalPath.Text = path));
+                            menu.Items.Add(new ToolStripMenuItem(di.Label, null, (s2, e2) => txtLocalPath.Text = path));
                         }
                         menu.Show(btnDrive, new Point(0, btnDrive.Height));
                     }
@@ -1269,41 +1280,46 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            var grpUnc = new GroupBox
-            {
-                Text = Strings.IsVi ? "Thông tin xác thực mạng chia sẻ UNC (Domain\\Username & Mật khẩu)" : "UNC Network Share Credentials (Domain\\Username & Password)",
-                Location = new Point(0, 70),
-                Size = new Size(685, 110)
-            };
-            var lblUncUser = new Label { Text = Strings.IsVi ? "Tài khoản (Domain\\Username):" : "Username (Domain\\User):", Location = new Point(15, 28), AutoSize = true };
-            txtUncUser = new TextBox { Location = new Point(230, 25), Width = 250 };
-            var lblUncPass = new Label { Text = Strings.IsVi ? "Mật khẩu xác thực:" : "Password:", Location = new Point(15, 63), AutoSize = true };
-            txtUncPass = new TextBox { Location = new Point(230, 60), Width = 250, UseSystemPasswordChar = true };
-            grpUnc.Controls.AddRange(new Control[] { lblUncUser, txtUncUser, lblUncPass, txtUncPass });
+            var divUnc = UiTheme.CreateDivider(20, 90, 656);
+            var lblUncTitle = UiTheme.CreateSectionTitle(
+                Strings.IsVi ? "Thông tin xác thực mạng chia sẻ UNC (tùy chọn)" : "UNC Network Share Credentials (optional)",
+                20, 106, _stepBoldFont);
 
-            pnl.Controls.AddRange(new Control[] { lblPath, txtLocalPath, btnBrowse, btnDrive, grpUnc });
+            var lblUncUser = UiTheme.CreateFieldLabel(Strings.IsVi ? "Tài khoản (Domain\\User):" : "Username (Domain\\User):", 20, 142, _uiFont, 165);
+            txtUncUser = new TextBox { Location = new Point(192, 140), Width = 484 };
+
+            var lblUncPass = UiTheme.CreateFieldLabel(Strings.IsVi ? "Mật khẩu xác thực:" : "Password:", 20, 182, _uiFont, 165);
+            txtUncPass = new TextBox { Location = new Point(192, 180), Width = 484, UseSystemPasswordChar = true };
+
+            pnl.Controls.AddRange(new Control[] { lblPath, txtLocalPath, btnBrowse, btnDrive, divUnc, lblUncTitle, lblUncUser, txtUncUser, lblUncPass, txtUncPass });
             return pnl;
         }
 
         private Panel CreateFtpPanel()
         {
-            var pnl = new Panel { Size = new Size(685, 320), Visible = false };
+            var pnl = UiTheme.CreateCard(20, 84, 696, 336);
+            pnl.Visible = false;
 
-            var lblHost = new Label { Text = Strings.FtpHost, Location = new Point(0, 5), AutoSize = true };
-            txtFtpHost = new TextBox { Location = new Point(0, 28), Width = 320 };
-            var lblPort = new Label { Text = Strings.FtpPort, Location = new Point(335, 5), AutoSize = true };
-            numFtpPort = new NumericUpDown { Location = new Point(335, 28), Width = 80, Minimum = 1, Maximum = 65535, Value = 21 };
+            var lblHost = UiTheme.CreateFieldLabel(Strings.FtpHost, 20, 21, _uiFont, 148);
+            txtFtpHost = new TextBox { Location = new Point(175, 19), Width = 365 };
+            var lblPort = UiTheme.CreateFieldLabel(Strings.FtpPort, 552, 21, _uiFont, 40);
+            numFtpPort = new NumericUpDown { Location = new Point(596, 19), Width = 80, Minimum = 1, Maximum = 65535, Value = 21 };
 
-            var lblUser = new Label { Text = Strings.Username, Location = new Point(0, 65), AutoSize = true };
-            txtFtpUser = new TextBox { Location = new Point(0, 88), Width = 250 };
-            var lblPass = new Label { Text = Strings.Password, Location = new Point(265, 65), AutoSize = true };
-            txtFtpPass = new TextBox { Location = new Point(265, 88), Width = 250, UseSystemPasswordChar = true };
+            var lblRemote = UiTheme.CreateFieldLabel(Strings.RemotePath, 20, 61, _uiFont, 148);
+            txtFtpRemotePath = new TextBox { Location = new Point(175, 59), Width = 501, Text = "/" };
 
-            var lblRemote = new Label { Text = Strings.RemotePath, Location = new Point(0, 125), AutoSize = true };
-            txtFtpRemotePath = new TextBox { Location = new Point(0, 148), Width = 350, Text = "/" };
+            var divAuth = UiTheme.CreateDivider(20, 100, 656);
 
-            var lblEnc = new Label { Text = Strings.SecurityProtocol, Location = new Point(0, 185), AutoSize = true };
-            cboFtpEncryption = new ComboBox { Location = new Point(0, 208), Width = 240, DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblUser = UiTheme.CreateFieldLabel(Strings.Username, 20, 117, _uiFont, 148);
+            txtFtpUser = new TextBox { Location = new Point(175, 115), Width = 501 };
+
+            var lblPass = UiTheme.CreateFieldLabel(Strings.Password, 20, 157, _uiFont, 148);
+            txtFtpPass = new TextBox { Location = new Point(175, 155), Width = 501, UseSystemPasswordChar = true };
+
+            var divProto = UiTheme.CreateDivider(20, 196, 656);
+
+            var lblEnc = UiTheme.CreateFieldLabel(Strings.SecurityProtocol, 20, 213, _uiFont, 148);
+            cboFtpEncryption = new ComboBox { Location = new Point(175, 211), Width = 280, DropDownStyle = ComboBoxStyle.DropDownList };
             if (Strings.IsVi)
             {
                 cboFtpEncryption.Items.AddRange(new object[] { "None (FTP tiêu chuẩn)", "Explicit TLS (FTPS bảo mật)", "Implicit TLS (Cổng 990)" });
@@ -1314,29 +1330,25 @@ namespace FtpSysPro.Manager.UI
             }
             cboFtpEncryption.SelectedIndex = 0;
 
-            chkFtpPassive = new CheckBox { Text = Strings.FtpPassiveMode, Location = new Point(260, 210), AutoSize = true, Checked = true };
+            chkFtpPassive = new CheckBox { Text = Strings.FtpPassiveMode, Location = new Point(472, 214), AutoSize = true, Checked = true, ForeColor = UiTheme.TextPrimary };
 
             btnTestFtp = new Button
             {
-                Text = "🔌 " + Strings.TestConnection,
-                Location = new Point(0, 250),
-                Size = new Size(190, 32),
-                BackColor = Color.FromArgb(240, 246, 255),
-                ForeColor = Color.FromArgb(0, 90, 170),
-                FlatStyle = FlatStyle.Flat,
-                Font = _stepBoldFont,
-                Cursor = Cursors.Hand
+                Text = Strings.TestConnection,
+                Location = new Point(20, 266),
+                Size = new Size(160, 32)
             };
-            btnTestFtp.FlatAppearance.BorderColor = Color.FromArgb(0, 120, 215);
+            UiTheme.StyleAccentOutlineButton(btnTestFtp, _stepBoldFont);
             btnTestFtp.Click += async (s, e) => await TestFtpConnectionAsync();
 
             lblFtpTestStatus = new Label
             {
-                Location = new Point(200, 250),
-                Size = new Size(475, 62),
+                Location = new Point(192, 264),
+                Size = new Size(484, 58),
                 AutoSize = false,
                 Text = string.Empty,
-                ForeColor = Color.DimGray
+                Font = _stepRegularFont,
+                ForeColor = UiTheme.TextMuted
             };
 
             EventHandler resetFtpStatus = (s, e) =>
@@ -1356,8 +1368,8 @@ namespace FtpSysPro.Manager.UI
 
             pnl.Controls.AddRange(new Control[] {
                 lblHost, txtFtpHost, lblPort, numFtpPort,
-                lblUser, txtFtpUser, lblPass, txtFtpPass,
-                lblRemote, txtFtpRemotePath,
+                lblRemote, txtFtpRemotePath, divAuth,
+                lblUser, txtFtpUser, lblPass, txtFtpPass, divProto,
                 lblEnc, cboFtpEncryption, chkFtpPassive,
                 btnTestFtp, lblFtpTestStatus
             });
@@ -1398,8 +1410,8 @@ namespace FtpSysPro.Manager.UI
             var ct = _ftpTestCts.Token;
 
             btnTestFtp.Enabled = false;
-            btnTestFtp.Text = Strings.IsVi ? "⏳ Đang kiểm tra..." : "⏳ Testing...";
-            lblFtpTestStatus.ForeColor = Color.FromArgb(0, 90, 170);
+            btnTestFtp.Text = Strings.IsVi ? "Đang kiểm tra..." : "Testing...";
+            lblFtpTestStatus.ForeColor = UiTheme.AccentBlue;
             lblFtpTestStatus.Text = Strings.IsVi
                 ? $"Đang kết nối tới {ftpConfig.FtpHost}:{ftpConfig.FtpPort}..."
                 : $"Connecting to {ftpConfig.FtpHost}:{ftpConfig.FtpPort}...";
@@ -1430,10 +1442,10 @@ namespace FtpSysPro.Manager.UI
                             ? "Chưa tồn tại (sẽ tự động tạo khi sao lưu)"
                             : "Does not exist yet (will be created automatically on backup)");
 
-                    lblFtpTestStatus.ForeColor = Color.ForestGreen;
+                    lblFtpTestStatus.ForeColor = UiTheme.SuccessGreen;
                     lblFtpTestStatus.Text = Strings.IsVi
-                        ? $"✔ Kết nối thành công ({result.ElapsedMs} ms)\nThư mục từ xa: {remoteStatus}"
-                        : $"✔ Connected successfully ({result.ElapsedMs} ms)\nRemote path: {remoteStatus}";
+                        ? $"✓ Kết nối thành công ({result.ElapsedMs} ms)\nThư mục từ xa: {remoteStatus}"
+                        : $"✓ Connected successfully ({result.ElapsedMs} ms)\nRemote path: {remoteStatus}";
 
                     string detailMsg = Strings.IsVi
                         ? $"{Strings.TestConnectionSuccess}\n\n" +
@@ -1461,7 +1473,7 @@ namespace FtpSysPro.Manager.UI
                         : result.ErrorMessage;
 
                     lblFtpTestStatus.ForeColor = Color.Firebrick;
-                    lblFtpTestStatus.Text = (Strings.IsVi ? "✖ Kết nối thất bại: " : "✖ Connection failed: ") + err;
+                    lblFtpTestStatus.Text = (Strings.IsVi ? "× Kết nối thất bại: " : "× Connection failed: ") + err;
 
                     string failMsg = Strings.IsVi
                         ? $"{Strings.TestConnectionFailed}{err}\n\n" +
@@ -1490,7 +1502,7 @@ namespace FtpSysPro.Manager.UI
                     : $"Connection to {ftpConfig.FtpHost}:{ftpConfig.FtpPort} timed out (25 seconds).";
 
                 lblFtpTestStatus.ForeColor = Color.Firebrick;
-                lblFtpTestStatus.Text = "✖ " + timeoutMsg;
+                lblFtpTestStatus.Text = "× " + timeoutMsg;
 
                 MessageBox.Show(this,
                     Strings.TestConnectionFailed + timeoutMsg,
@@ -1502,7 +1514,7 @@ namespace FtpSysPro.Manager.UI
                 if (IsDisposed || Disposing) return;
 
                 lblFtpTestStatus.ForeColor = Color.Firebrick;
-                lblFtpTestStatus.Text = (Strings.IsVi ? "✖ Lỗi: " : "✖ Error: ") + ex.Message;
+                lblFtpTestStatus.Text = (Strings.IsVi ? "× Lỗi: " : "× Error: ") + ex.Message;
 
                 MessageBox.Show(this,
                     Strings.TestConnectionFailed + ex.Message,
@@ -1514,7 +1526,7 @@ namespace FtpSysPro.Manager.UI
                 if (!IsDisposed && !Disposing)
                 {
                     btnTestFtp.Enabled = true;
-                    btnTestFtp.Text = "🔌 " + Strings.TestConnection;
+                    btnTestFtp.Text = Strings.TestConnection;
                     Cursor = Cursors.Default;
                 }
             }
@@ -1522,21 +1534,31 @@ namespace FtpSysPro.Manager.UI
 
         private Panel CreateSftpPanel()
         {
-            var pnl = new Panel { Size = new Size(685, 320), Visible = false };
+            var pnl = UiTheme.CreateCard(20, 84, 696, 336);
+            pnl.Visible = false;
 
-            var lblHost = new Label { Text = Strings.SftpHost, Location = new Point(0, 5), AutoSize = true };
-            txtSftpHost = new TextBox { Location = new Point(0, 28), Width = 320 };
-            var lblPort = new Label { Text = Strings.FtpPort, Location = new Point(335, 5), AutoSize = true };
-            numSftpPort = new NumericUpDown { Location = new Point(335, 28), Width = 80, Minimum = 1, Maximum = 65535, Value = 22 };
+            var lblHost = UiTheme.CreateFieldLabel(Strings.SftpHost, 20, 21, _uiFont, 148);
+            txtSftpHost = new TextBox { Location = new Point(175, 19), Width = 365 };
+            var lblPort = UiTheme.CreateFieldLabel(Strings.FtpPort, 552, 21, _uiFont, 40);
+            numSftpPort = new NumericUpDown { Location = new Point(596, 19), Width = 80, Minimum = 1, Maximum = 65535, Value = 22 };
 
-            var lblUser = new Label { Text = Strings.Username, Location = new Point(0, 65), AutoSize = true };
-            txtSftpUser = new TextBox { Location = new Point(0, 88), Width = 250 };
-            var lblPass = new Label { Text = Strings.Password, Location = new Point(265, 65), AutoSize = true };
-            txtSftpPass = new TextBox { Location = new Point(265, 88), Width = 250, UseSystemPasswordChar = true };
+            var lblRemote = UiTheme.CreateFieldLabel(Strings.RemotePath, 20, 61, _uiFont, 148);
+            txtSftpRemotePath = new TextBox { Location = new Point(175, 59), Width = 501, Text = "/" };
 
-            var lblKey = new Label { Text = Strings.PrivateKey, Location = new Point(0, 125), AutoSize = true };
-            txtSftpKeyPath = new TextBox { Location = new Point(0, 148), Width = 400 };
-            var btnKeyBrowse = new Button { Text = Strings.Browse, Location = new Point(410, 146), Size = new Size(80, 26) };
+            var divAuth = UiTheme.CreateDivider(20, 100, 656);
+
+            var lblUser = UiTheme.CreateFieldLabel(Strings.Username, 20, 117, _uiFont, 148);
+            txtSftpUser = new TextBox { Location = new Point(175, 115), Width = 501 };
+
+            var lblPass = UiTheme.CreateFieldLabel(Strings.Password, 20, 157, _uiFont, 148);
+            txtSftpPass = new TextBox { Location = new Point(175, 155), Width = 501, UseSystemPasswordChar = true };
+
+            var divKey = UiTheme.CreateDivider(20, 196, 656);
+
+            var lblKey = UiTheme.CreateFieldLabel(Strings.PrivateKey, 20, 213, _uiFont, 148);
+            txtSftpKeyPath = new TextBox { Location = new Point(175, 211), Width = 400 };
+            var btnKeyBrowse = new Button { Text = Strings.Browse, Location = new Point(583, 209), Size = new Size(93, 28) };
+            UiTheme.StyleSecondaryButton(btnKeyBrowse, _uiFont);
             btnKeyBrowse.Click += (s, e) =>
             {
                 using (var ofd = new OpenFileDialog { Filter = "Key files (*.pem;*.ppk;id_*)|*.pem;*.ppk;id_*|All files (*.*)|*.*" })
@@ -1546,42 +1568,44 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            var lblKeyPass = new Label { Text = Strings.KeyPassphrase, Location = new Point(0, 185), AutoSize = true };
-            txtSftpKeyPass = new TextBox { Location = new Point(0, 208), Width = 250, UseSystemPasswordChar = true };
-
-            var lblRemote = new Label { Text = Strings.RemotePath, Location = new Point(265, 185), AutoSize = true };
-            txtSftpRemotePath = new TextBox { Location = new Point(265, 208), Width = 250, Text = "/" };
+            var lblKeyPass = UiTheme.CreateFieldLabel(Strings.KeyPassphrase, 20, 253, _uiFont, 148);
+            txtSftpKeyPass = new TextBox { Location = new Point(175, 251), Width = 501, UseSystemPasswordChar = true };
 
             pnl.Controls.AddRange(new Control[] {
                 lblHost, txtSftpHost, lblPort, numSftpPort,
-                lblUser, txtSftpUser, lblPass, txtSftpPass,
+                lblRemote, txtSftpRemotePath, divAuth,
+                lblUser, txtSftpUser, lblPass, txtSftpPass, divKey,
                 lblKey, txtSftpKeyPath, btnKeyBrowse,
-                lblKeyPass, txtSftpKeyPass, lblRemote, txtSftpRemotePath
+                lblKeyPass, txtSftpKeyPass
             });
             return pnl;
         }
 
         private TabPage CreateOptionsTab()
         {
-            var page = new TabPage(Strings.TabOptions) { Padding = new Padding(15) };
+            var page = new TabPage(Strings.TabOptions) { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
 
+            var cardZip = UiTheme.CreateCard(20, 16, 696, 184);
             chkCompressionEnabled = new CheckBox
             {
                 Text = Strings.TransferZip,
-                Location = new Point(15, 20),
+                Location = new Point(20, 13),
                 AutoSize = true,
-                Checked = false
+                Checked = false,
+                Font = _stepBoldFont,
+                ForeColor = UiTheme.TextPrimary
             };
+            var divZip = UiTheme.CreateDivider(20, 44, 656);
 
-            grpZip = new GroupBox
+            grpZip = new Panel
             {
-                Text = Strings.IsVi ? "Cấu hình nén & Mã hóa ZIP" : "ZIP Compression & Encryption",
-                Location = new Point(15, 55),
-                Size = new Size(685, 150)
+                Location = new Point(1, 46),
+                Size = new Size(694, 136),
+                BackColor = UiTheme.CardBack
             };
 
-            var lblLevel = new Label { Text = Strings.CompressionLevel, Location = new Point(15, 30), AutoSize = true };
-            cboCompressionLevel = new ComboBox { Location = new Point(145, 27), Width = 240, DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblLevel = UiTheme.CreateFieldLabel(Strings.CompressionLevel, 19, 16, _uiFont, 160);
+            cboCompressionLevel = new ComboBox { Location = new Point(185, 14), Width = 290, DropDownStyle = ComboBoxStyle.DropDownList };
             if (Strings.IsVi)
             {
                 cboCompressionLevel.Items.AddRange(new object[] { "Không nén (Store)", "Nhanh nhất (Fastest)", "Tiêu chuẩn (Normal)", "Tối đa (Maximum)" });
@@ -1592,89 +1616,96 @@ namespace FtpSysPro.Manager.UI
             }
             cboCompressionLevel.SelectedIndex = 2;
 
-            chkEncryptZip = new CheckBox { Text = Strings.EncryptZip, Location = new Point(15, 68), AutoSize = true };
+            chkEncryptZip = new CheckBox { Text = Strings.EncryptZip, Location = new Point(185, 54), AutoSize = true, ForeColor = UiTheme.TextPrimary };
 
-            var lblZipPass = new Label { Text = Strings.ZipPassword, Location = new Point(35, 100), AutoSize = true };
-            txtZipPassword = new TextBox { Location = new Point(145, 97), Width = 250, UseSystemPasswordChar = true, Enabled = false };
+            var lblZipPass = UiTheme.CreateFieldLabel(Strings.ZipPassword, 19, 88, _uiFont, 160);
+            txtZipPassword = new TextBox { Location = new Point(185, 86), Width = 290, UseSystemPasswordChar = true, Enabled = false };
 
             chkEncryptZip.CheckedChanged += (s, e) => txtZipPassword.Enabled = chkEncryptZip.Checked;
             chkCompressionEnabled.CheckedChanged += (s, e) => grpZip.Enabled = chkCompressionEnabled.Checked;
 
             grpZip.Controls.AddRange(new Control[] { lblLevel, cboCompressionLevel, chkEncryptZip, lblZipPass, txtZipPassword });
+            cardZip.Controls.AddRange(new Control[] { chkCompressionEnabled, divZip, grpZip });
 
-            var grpIntegrity = new GroupBox
-            {
-                Text = Strings.IsVi ? "Cơ chế an toàn & Toàn vẹn dữ liệu" : "Data Integrity & Reliability",
-                Location = new Point(15, 220),
-                Size = new Size(685, 155)
-            };
+            var cardIntegrity = UiTheme.CreateCard(20, 214, 696, 184);
+            var lblIntegrityTitle = UiTheme.CreateSectionTitle(
+                Strings.IsVi ? "Cơ chế an toàn & Toàn vẹn dữ liệu" : "Data Integrity & Reliability",
+                20, 14, _stepBoldFont);
+            var divIntegrity = UiTheme.CreateDivider(20, 42, 656);
 
             chkEnableVss = new CheckBox
             {
                 Text = Strings.VssSnapshot,
-                Location = new Point(15, 25),
+                Location = new Point(20, 54),
                 AutoSize = true,
-                Checked = true
+                Checked = true,
+                ForeColor = UiTheme.TextPrimary
             };
 
             chkCheckDiskSpace = new CheckBox
             {
                 Text = Strings.IsVi ? "Kiểm tra dung lượng khả dụng trước khi thực thi (chống tràn đĩa)" : "Pre-flight disk space check",
-                Location = new Point(15, 55),
+                Location = new Point(20, 84),
                 AutoSize = true,
-                Checked = true
+                Checked = true,
+                ForeColor = UiTheme.TextPrimary
             };
 
             chkVerifyChecksum = new CheckBox
             {
                 Text = Strings.IsVi ? "Xác thực mã băm SHA-256 sau khi truyền dữ liệu" : "Verify SHA-256 checksum after transfer",
-                Location = new Point(15, 85),
+                Location = new Point(20, 114),
                 AutoSize = true,
-                Checked = true
+                Checked = true,
+                ForeColor = UiTheme.TextPrimary
             };
 
-            var lblRetry = new Label { Text = Strings.RetryAttempts, Location = new Point(15, 118), AutoSize = true };
-            numNetworkRetry = new NumericUpDown { Location = new Point(310, 115), Width = 60, Minimum = 1, Maximum = 10, Value = 3 };
-            var lblRetrySuffix = new Label { Text = Strings.RetryTimesSuffix, Location = new Point(375, 118), AutoSize = true };
+            var lblRetry = UiTheme.CreateFieldLabel(Strings.RetryAttempts, 20, 146, _uiFont);
+            numNetworkRetry = new NumericUpDown { Location = new Point(355, 144), Width = 68, Minimum = 1, Maximum = 10, Value = 3 };
+            var lblRetrySuffix = UiTheme.CreateFieldLabel(Strings.RetryTimesSuffix, 431, 146, _uiFont);
 
-            grpIntegrity.Controls.AddRange(new Control[] {
+            cardIntegrity.Controls.AddRange(new Control[] {
+                lblIntegrityTitle, divIntegrity,
                 chkEnableVss, chkCheckDiskSpace, chkVerifyChecksum,
                 lblRetry, numNetworkRetry, lblRetrySuffix
             });
 
-            page.Controls.AddRange(new Control[] { chkCompressionEnabled, grpZip, grpIntegrity });
+            page.Controls.AddRange(new Control[] { cardZip, cardIntegrity });
             return page;
         }
 
         private TabPage CreateScheduleTab()
         {
-            var page = new TabPage(Strings.TabSchedule) { Padding = new Padding(15) };
+            var page = new TabPage(Strings.TabSchedule) { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
 
-            var lblTitle = new Label
-            {
-                Text = Strings.IsVi
-                    ? "Danh sách lịch thực thi tự động của Job sao lưu:"
-                    : "Automated backup execution schedules:",
-                Location = new Point(15, 15),
-                AutoSize = true
-            };
+            var card = UiTheme.CreateCard(20, 16, 696, 366);
+            var lblTitle = UiTheme.CreateSectionTitle(
+                Strings.IsVi
+                    ? "Danh sách lịch thực thi tự động của Job sao lưu"
+                    : "Automated backup execution schedules",
+                20, 14, _stepBoldFont);
 
             lvSchedules = new ListView
             {
-                Location = new Point(15, 40),
-                Size = new Size(505, 230),
+                Location = new Point(20, 44),
+                Size = new Size(514, 298),
                 View = View.Details,
                 FullRowSelect = true,
-                MultiSelect = false
+                GridLines = true,
+                MultiSelect = false,
+                BorderStyle = BorderStyle.FixedSingle
             };
-            lvSchedules.Columns.Add(Strings.ScheduleColType, 150);
-            lvSchedules.Columns.Add(Strings.ScheduleColTime, 130);
-            lvSchedules.Columns.Add(Strings.ScheduleColDetails, 160);
-            lvSchedules.Columns.Add(Strings.IsVi ? "Trạng thái" : "Status", 70);
+            lvSchedules.Columns.Add(Strings.ScheduleColType, 142);
+            lvSchedules.Columns.Add(Strings.ScheduleColTime, 120);
+            lvSchedules.Columns.Add(Strings.ScheduleColDetails, 172);
+            lvSchedules.Columns.Add(Strings.IsVi ? "Trạng thái" : "Status", 74);
 
-            var btnAdd = new Button { Text = "➕ " + Strings.AddScheduleBtn, Location = new Point(530, 40), Size = new Size(130, 32) };
-            var btnEdit = new Button { Text = "✏ " + Strings.EditScheduleBtn, Location = new Point(530, 78), Size = new Size(130, 32) };
-            var btnDelete = new Button { Text = "🗑 " + Strings.DeleteScheduleBtn, Location = new Point(530, 116), Size = new Size(130, 32) };
+            var btnAdd = new Button { Text = "+ " + Strings.AddScheduleBtn, Location = new Point(546, 44), Size = new Size(130, 32) };
+            var btnEdit = new Button { Text = Strings.EditScheduleBtn, Location = new Point(546, 84), Size = new Size(130, 32) };
+            var btnDelete = new Button { Text = Strings.DeleteScheduleBtn, Location = new Point(546, 124), Size = new Size(130, 32) };
+            UiTheme.StyleAccentOutlineButton(btnAdd, _uiFont);
+            UiTheme.StyleSecondaryButton(btnEdit, _uiFont);
+            UiTheme.StyleSecondaryButton(btnDelete, _uiFont);
 
             btnAdd.Click += (s, e) =>
             {
@@ -1724,7 +1755,8 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            page.Controls.AddRange(new Control[] { lblTitle, lvSchedules, btnAdd, btnEdit, btnDelete });
+            card.Controls.AddRange(new Control[] { lblTitle, lvSchedules, btnAdd, btnEdit, btnDelete });
+            page.Controls.Add(card);
             return page;
         }
 
@@ -1736,7 +1768,7 @@ namespace FtpSysPro.Manager.UI
                 var item = new ListViewItem(FormatIntervalType(s.IntervalType));
                 item.SubItems.Add(FormatScheduleTimeDisplay(s));
                 item.SubItems.Add(FormatScheduleDetail(s));
-                item.SubItems.Add(s.Enabled ? (Strings.IsVi ? "🟢 Bật" : "🟢 Active") : (Strings.IsVi ? "⚪ Tắt" : "⚪ Disabled"));
+                item.SubItems.Add(s.Enabled ? (Strings.IsVi ? "Bật" : "Active") : (Strings.IsVi ? "Tắt" : "Disabled"));
                 lvSchedules.Items.Add(item);
             }
         }
@@ -1847,18 +1879,18 @@ namespace FtpSysPro.Manager.UI
 
         private TabPage CreateRetentionTab()
         {
-            var page = new TabPage(Strings.TabRetention) { Padding = new Padding(15) };
+            var page = new TabPage(Strings.TabRetention) { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
 
             pnlRetentionModeBanner = new Panel
             {
-                Location = new Point(15, 12),
-                Size = new Size(685, 40),
-                BackColor = Color.FromArgb(238, 245, 255),
-                Padding = new Padding(10, 8, 10, 8)
+                Location = new Point(20, 16),
+                Size = new Size(696, 40),
+                BackColor = UiTheme.AccentBlueSoft,
+                Padding = new Padding(12, 8, 12, 8)
             };
             pnlRetentionModeBanner.Paint += (s, e) =>
             {
-                Color borderCol = (rbModeFull != null && rbModeFull.Checked) ? Color.FromArgb(180, 210, 245) : Color.FromArgb(167, 243, 208);
+                Color borderCol = (rbModeFull != null && rbModeFull.Checked) ? Color.FromArgb(180, 210, 245) : UiTheme.SuccessBorder;
                 using (var pen = new Pen(borderCol, 1))
                 {
                     e.Graphics.DrawRectangle(pen, 0, 0, pnlRetentionModeBanner.Width - 1, pnlRetentionModeBanner.Height - 1);
@@ -1868,82 +1900,66 @@ namespace FtpSysPro.Manager.UI
             lblRetentionModeTitle = new Label
             {
                 Text = "● " + Strings.BackupMode + ": " + Strings.ModeFull,
-                Location = new Point(10, 10),
+                Location = new Point(14, 10),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Font = _stepBoldFont,
                 ForeColor = Color.FromArgb(0, 76, 153)
             };
             pnlRetentionModeBanner.Controls.Add(lblRetentionModeTitle);
 
-            grpRetention = new GroupBox
-            {
-                Text = Strings.RetentionPolicyTitle,
-                Location = new Point(15, 62),
-                Size = new Size(685, 160),
-                Font = new Font("Segoe UI", 9F)
-            };
+            grpRetention = UiTheme.CreateCard(20, 68, 696, 174);
+            var lblRetTitle = UiTheme.CreateSectionTitle(Strings.RetentionPolicyTitle, 20, 14, _stepBoldFont);
+            var divRet = UiTheme.CreateDivider(20, 42, 656);
 
             // Option 1: Keep Count
-            rbKeepFullCount = new RadioButton { Text = Strings.RetentionKeepCount, Location = new Point(20, 28), AutoSize = true, Checked = true };
-            numKeepFullCount = new NumericUpDown { Location = new Point(220, 26), Width = 65, Minimum = 1, Maximum = 100, Value = 5 };
-            lblKeepFullCountSuffix = new Label { Text = Strings.RetentionSetsUnit, Location = new Point(295, 28), AutoSize = true };
+            rbKeepFullCount = new RadioButton { Text = Strings.RetentionKeepCount, Location = new Point(20, 56), AutoSize = true, Checked = true, ForeColor = UiTheme.TextPrimary };
+            numKeepFullCount = new NumericUpDown { Location = new Point(280, 54), Width = 68, Minimum = 1, Maximum = 100, Value = 5 };
+            lblKeepFullCountSuffix = UiTheme.CreateFieldLabel(Strings.RetentionSetsUnit, 356, 56, _uiFont);
 
             // Option 2: Keep Days
-            rbKeepDays = new RadioButton { Text = Strings.RetentionKeepDays, Location = new Point(20, 70), AutoSize = true };
-            numKeepDays = new NumericUpDown { Location = new Point(220, 68), Width = 65, Minimum = 1, Maximum = 3650, Value = 30, Enabled = false };
-            lblKeepDaysSuffix = new Label { Text = Strings.RetentionDaysUnit, Location = new Point(295, 70), AutoSize = true };
+            rbKeepDays = new RadioButton { Text = Strings.RetentionKeepDays, Location = new Point(20, 96), AutoSize = true, ForeColor = UiTheme.TextPrimary };
+            numKeepDays = new NumericUpDown { Location = new Point(280, 94), Width = 68, Minimum = 1, Maximum = 3650, Value = 30, Enabled = false };
+            lblKeepDaysSuffix = UiTheme.CreateFieldLabel(Strings.RetentionDaysUnit, 356, 96, _uiFont);
 
             // Option 3: Keep All
-            rbKeepAll = new RadioButton { Text = Strings.RetentionKeepAll, Location = new Point(20, 112), AutoSize = true };
+            rbKeepAll = new RadioButton { Text = Strings.RetentionKeepAll, Location = new Point(20, 136), AutoSize = true, ForeColor = UiTheme.TextPrimary };
 
             rbKeepFullCount.CheckedChanged += (s, e) => numKeepFullCount.Enabled = rbKeepFullCount.Checked;
             rbKeepDays.CheckedChanged += (s, e) => numKeepDays.Enabled = rbKeepDays.Checked;
 
             grpRetention.Controls.AddRange(new Control[] {
+                lblRetTitle, divRet,
                 rbKeepFullCount, numKeepFullCount, lblKeepFullCountSuffix,
                 rbKeepDays, numKeepDays, lblKeepDaysSuffix,
                 rbKeepAll
             });
 
-            // Periodic Full rotation group (shown for Incremental jobs; 0 = disabled)
-            grpAutoFull = new GroupBox
-            {
-                Text = Strings.AutoFullSectionTitle,
-                Location = new Point(15, 232),
-                Size = new Size(685, 108),
-                Font = _uiFont
-            };
+            // Periodic Full rotation card (shown for Incremental jobs; 0 = disabled)
+            grpAutoFull = UiTheme.CreateCard(20, 256, 696, 128);
+            var lblAutoFullTitle = UiTheme.CreateSectionTitle(Strings.AutoFullSectionTitle, 20, 14, _stepBoldFont);
+            var divAutoFull = UiTheme.CreateDivider(20, 42, 656);
 
-            lblAutoFullAfterIncr = new Label
-            {
-                Text = Strings.AutoFullAfterIncr,
-                Location = new Point(20, 30),
-                AutoSize = true
-            };
+            lblAutoFullAfterIncr = UiTheme.CreateFieldLabel(Strings.AutoFullAfterIncr, 20, 56, _uiFont);
             numFullEveryNIncr = new NumericUpDown
             {
-                Location = new Point(280, 27),
-                Width = 65,
+                Location = new Point(280, 54),
+                Width = 68,
                 Minimum = 0,
                 Maximum = 365,
                 Value = 6
             };
-            lblFullEveryNIncrSuffix = new Label
-            {
-                Text = Strings.AutoFullIncrUnit,
-                Location = new Point(353, 30),
-                AutoSize = true
-            };
+            lblFullEveryNIncrSuffix = UiTheme.CreateFieldLabel(Strings.AutoFullIncrUnit, 356, 56, _uiFont);
             lblAutoFullHint = new Label
             {
                 Text = Strings.AutoFullHint,
-                Location = new Point(20, 62),
-                Size = new Size(645, 36),
-                ForeColor = Color.DimGray,
+                Location = new Point(20, 88),
+                Size = new Size(656, 32),
+                ForeColor = UiTheme.TextMuted,
                 Font = _stepRegularFont
             };
 
             grpAutoFull.Controls.AddRange(new Control[] {
+                lblAutoFullTitle, divAutoFull,
                 lblAutoFullAfterIncr, numFullEveryNIncr, lblFullEveryNIncrSuffix, lblAutoFullHint
             });
 
@@ -1956,11 +1972,10 @@ namespace FtpSysPro.Manager.UI
             if (pnlRetentionModeBanner == null || grpRetention == null) return;
 
             bool isFull = rbModeFull != null && rbModeFull.Checked;
-            grpRetention.Text = Strings.RetentionPolicyTitle;
 
             if (isFull)
             {
-                pnlRetentionModeBanner.BackColor = Color.FromArgb(238, 245, 255);
+                pnlRetentionModeBanner.BackColor = UiTheme.AccentBlueSoft;
                 lblRetentionModeTitle.Text = "● " + Strings.BackupMode + ": " + Strings.ModeFull;
                 lblRetentionModeTitle.ForeColor = Color.FromArgb(0, 76, 153);
 
@@ -1973,9 +1988,9 @@ namespace FtpSysPro.Manager.UI
             }
             else
             {
-                pnlRetentionModeBanner.BackColor = Color.FromArgb(236, 253, 245);
+                pnlRetentionModeBanner.BackColor = UiTheme.SuccessSoft;
                 lblRetentionModeTitle.Text = "● " + Strings.BackupMode + ": " + Strings.ModeIncremental;
-                lblRetentionModeTitle.ForeColor = Color.FromArgb(6, 95, 70);
+                lblRetentionModeTitle.ForeColor = UiTheme.SuccessGreen;
 
                 rbKeepFullCount.Text = Strings.RetentionKeepCount;
                 lblKeepFullCountSuffix.Text = Strings.IsVi ? "chuỗi Full + Incremental gần nhất" : "latest Full + Incremental chains";
@@ -1985,24 +2000,24 @@ namespace FtpSysPro.Manager.UI
                 rbKeepAll.Text = Strings.RetentionKeepAll;
             }
 
-            // Align all numeric inputs vertically in one clean column across both GroupBoxes
-            int alignedNumericX = Math.Max(260, Math.Max(rbKeepFullCount.Right, rbKeepDays.Right) + 10);
+            // Align all numeric inputs vertically in one clean column across both cards
+            int alignedNumericX = Math.Max(270, Math.Max(rbKeepFullCount.Right, rbKeepDays.Right) + 12);
             if (!isFull && lblAutoFullAfterIncr != null)
             {
-                alignedNumericX = Math.Max(alignedNumericX, lblAutoFullAfterIncr.Right + 10);
+                alignedNumericX = Math.Max(alignedNumericX, lblAutoFullAfterIncr.Right + 12);
             }
 
-            numKeepFullCount.Location = new Point(alignedNumericX, 26);
-            lblKeepFullCountSuffix.Location = new Point(numKeepFullCount.Right + 8, 28);
+            numKeepFullCount.Location = new Point(alignedNumericX, 54);
+            lblKeepFullCountSuffix.Location = new Point(numKeepFullCount.Right + 8, 56);
 
-            numKeepDays.Location = new Point(alignedNumericX, 68);
-            lblKeepDaysSuffix.Location = new Point(numKeepDays.Right + 8, 70);
+            numKeepDays.Location = new Point(alignedNumericX, 94);
+            lblKeepDaysSuffix.Location = new Point(numKeepDays.Right + 8, 96);
 
             if (grpAutoFull != null)
             {
                 grpAutoFull.Visible = !isFull;
-                numFullEveryNIncr.Location = new Point(alignedNumericX, 27);
-                lblFullEveryNIncrSuffix.Location = new Point(numFullEveryNIncr.Right + 8, 30);
+                numFullEveryNIncr.Location = new Point(alignedNumericX, 54);
+                lblFullEveryNIncrSuffix.Location = new Point(numFullEveryNIncr.Right + 8, 56);
             }
 
             pnlRetentionModeBanner.Invalidate();
@@ -2010,43 +2025,54 @@ namespace FtpSysPro.Manager.UI
 
         private TabPage CreateNotificationTab()
         {
-            var page = new TabPage(Strings.TabNotification) { Padding = new Padding(15) };
+            var page = new TabPage(Strings.TabNotification) { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
+
+            var cardAlert = UiTheme.CreateCard(20, 16, 696, 224);
 
             chkNotificationEnabled = new CheckBox
             {
                 Text = Strings.AlertEnable,
-                Location = new Point(15, 20),
-                AutoSize = true
+                Location = new Point(20, 13),
+                AutoSize = true,
+                Font = _stepBoldFont,
+                ForeColor = UiTheme.TextPrimary
+            };
+            var divAlert = UiTheme.CreateDivider(20, 44, 656);
+
+            var pnlAlertFields = new Panel
+            {
+                Location = new Point(1, 46),
+                Size = new Size(694, 176),
+                BackColor = UiTheme.CardBack,
+                Enabled = false
             };
 
-            var grp = new GroupBox { Text = Strings.AlertEmailSettings, Location = new Point(15, 55), Size = new Size(685, 220) };
-
-            var lblCond = new Label { Text = Strings.AlertCondition, Location = new Point(15, 30), AutoSize = true };
-            cboNotificationCondition = new ComboBox { Location = new Point(175, 27), Width = 280, DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblCond = UiTheme.CreateFieldLabel(Strings.AlertCondition, 19, 18, _uiFont, 168);
+            cboNotificationCondition = new ComboBox { Location = new Point(195, 16), Width = 480, DropDownStyle = ComboBoxStyle.DropDownList };
             cboNotificationCondition.Items.AddRange(new object[] { Strings.ConditionAlways, Strings.ConditionFailureOnly, Strings.ConditionSuccessOnly });
             cboNotificationCondition.SelectedIndex = 0;
 
-            var lblRecipients = new Label { Text = Strings.AlertRecipients, Location = new Point(15, 75), AutoSize = true };
-            txtNotificationRecipients = new TextBox { Location = new Point(15, 98), Width = 645 };
+            var lblRecipients = UiTheme.CreateFieldLabel(Strings.AlertRecipients, 19, 60, _uiFont, 168);
+            txtNotificationRecipients = new TextBox { Location = new Point(195, 58), Width = 480 };
 
-            var lblSubject = new Label { Text = Strings.AlertSubjectPrefix, Location = new Point(15, 140), AutoSize = true };
-            txtNotificationSubject = new TextBox { Location = new Point(15, 163), Width = 250, Text = "[FtpSysPro]" };
+            var lblSubject = UiTheme.CreateFieldLabel(Strings.AlertSubjectPrefix, 19, 102, _uiFont, 168);
+            txtNotificationSubject = new TextBox { Location = new Point(195, 100), Width = 280, Text = "[FtpSysPro]" };
 
-            chkNotificationEnabled.CheckedChanged += (s, e) => grp.Enabled = chkNotificationEnabled.Checked;
-            grp.Enabled = false;
+            chkNotificationEnabled.CheckedChanged += (s, e) => pnlAlertFields.Enabled = chkNotificationEnabled.Checked;
 
-            grp.Controls.AddRange(new Control[] { lblCond, cboNotificationCondition, lblRecipients, txtNotificationRecipients, lblSubject, txtNotificationSubject });
+            pnlAlertFields.Controls.AddRange(new Control[] { lblCond, cboNotificationCondition, lblRecipients, txtNotificationRecipients, lblSubject, txtNotificationSubject });
+            cardAlert.Controls.AddRange(new Control[] { chkNotificationEnabled, divAlert, pnlAlertFields });
 
             var pnlFinishBanner = new Panel
             {
-                Location = new Point(15, 290),
-                Size = new Size(685, 65),
-                BackColor = Color.FromArgb(235, 248, 238),
-                Padding = new Padding(12)
+                Location = new Point(20, 254),
+                Size = new Size(696, 70),
+                BackColor = UiTheme.SuccessSoft,
+                Padding = new Padding(14)
             };
             pnlFinishBanner.Paint += (s, e) =>
             {
-                using (var pen = new Pen(Color.FromArgb(163, 217, 175), 1))
+                using (var pen = new Pen(UiTheme.SuccessBorder, 1))
                 {
                     e.Graphics.DrawRectangle(pen, 0, 0, pnlFinishBanner.Width - 1, pnlFinishBanner.Height - 1);
                 }
@@ -2054,27 +2080,27 @@ namespace FtpSysPro.Manager.UI
 
             var lblFinishTitle = new Label
             {
-                Text = Strings.IsVi ? "✔ Đã hoàn tất cấu hình Job sao lưu!" : "✔ Backup Job Configuration Complete!",
-                Location = new Point(12, 10),
+                Text = Strings.IsVi ? "✓ Đã hoàn tất cấu hình Job sao lưu!" : "✓ Backup Job Configuration Complete!",
+                Location = new Point(16, 12),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(21, 87, 36)
+                Font = _finishBoldFont,
+                ForeColor = UiTheme.SuccessGreen
             };
 
             var lblFinishDesc = new Label
             {
                 Text = Strings.IsVi
-                    ? "Nhấn nút '✔ Hoàn tất' để lưu cấu hình Job vào hệ thống và kích hoạt lịch thực thi tự động."
-                    : "Click '✔ Finish' to save the job configuration and enable automated background scheduling.",
-                Location = new Point(12, 34),
-                Size = new Size(655, 25),
-                ForeColor = Color.FromArgb(21, 87, 36),
-                Font = new Font("Segoe UI", 9F)
+                    ? "Nhấn nút '✓ Hoàn tất' để lưu cấu hình Job vào hệ thống và kích hoạt lịch thực thi tự động."
+                    : "Click '✓ Finish' to save the job configuration and enable automated background scheduling.",
+                Location = new Point(16, 37),
+                Size = new Size(664, 24),
+                ForeColor = Color.FromArgb(24, 96, 48),
+                Font = _uiFont
             };
 
             pnlFinishBanner.Controls.AddRange(new Control[] { lblFinishTitle, lblFinishDesc });
 
-            page.Controls.AddRange(new Control[] { chkNotificationEnabled, grp, pnlFinishBanner });
+            page.Controls.AddRange(new Control[] { cardAlert, pnlFinishBanner });
             return page;
         }
 
@@ -2374,6 +2400,8 @@ namespace FtpSysPro.Manager.UI
         private DateTimePicker dtpOnce;
 
         private bool _isSyncingTime;
+        private Font _schedUiFont;
+        private Font _schedBoldFont;
 
         public ScheduleDefinition ResultSchedule => _schedule;
 
@@ -2389,28 +2417,34 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponents()
         {
+            _schedUiFont = new Font("Segoe UI", 9.5F);
+            _schedBoldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
+            var uiFont = _schedUiFont;
+            var boldFont = _schedBoldFont;
+
             Text = _isNew
                 ? (Strings.IsVi ? "Thêm lịch thực thi sao lưu" : "Add Backup Schedule")
                 : (Strings.IsVi ? "Chỉnh sửa lịch thực thi sao lưu" : "Edit Backup Schedule");
-            Size = new Size(530, 420);
+            Size = new Size(540, 460);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            Font = new Font("Segoe UI", 9F);
-            BackColor = Color.White;
+            Font = uiFont;
+            BackColor = UiTheme.CanvasBack;
+            ForeColor = UiTheme.TextPrimary;
 
             // 1. Top Mode Banner
             bool isFull = _jobBackupType == BackupType.Full;
             var pnlModeBanner = new Panel
             {
                 Location = new Point(20, 14),
-                Size = new Size(475, 36),
-                BackColor = isFull ? Color.FromArgb(238, 245, 255) : Color.FromArgb(236, 253, 245)
+                Size = new Size(484, 38),
+                BackColor = isFull ? UiTheme.AccentBlueSoft : UiTheme.SuccessSoft
             };
             pnlModeBanner.Paint += (s, e) =>
             {
-                Color border = isFull ? Color.FromArgb(180, 210, 245) : Color.FromArgb(167, 243, 208);
+                Color border = isFull ? Color.FromArgb(180, 210, 245) : UiTheme.SuccessBorder;
                 using (var pen = new Pen(border, 1))
                 {
                     e.Graphics.DrawRectangle(pen, 0, 0, pnlModeBanner.Width - 1, pnlModeBanner.Height - 1);
@@ -2419,26 +2453,22 @@ namespace FtpSysPro.Manager.UI
 
             var lblModeTitle = new Label
             {
-                Text = isFull ? ("🔵 " + Strings.BackupMode + ": " + Strings.ModeFull) : ("🟢 " + Strings.BackupMode + ": " + Strings.ModeIncremental),
-                Location = new Point(12, 9),
+                Text = "● " + Strings.BackupMode + ": " + (isFull ? Strings.ModeFull : Strings.ModeIncremental),
+                Location = new Point(14, 9),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-                ForeColor = isFull ? Color.FromArgb(0, 76, 153) : Color.FromArgb(6, 95, 70)
+                Font = boldFont,
+                ForeColor = isFull ? Color.FromArgb(0, 76, 153) : UiTheme.SuccessGreen
             };
             pnlModeBanner.Controls.Add(lblModeTitle);
 
-            // 2. Schedule Interval Selection Row
-            var lblInterval = new Label
-            {
-                Text = Strings.IsVi ? "Chu kỳ lặp:" : "Frequency:",
-                Location = new Point(20, 62),
-                AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
-            };
+            // 2. Main Schedule Card
+            var cardSettings = UiTheme.CreateCard(20, 64, 484, 290);
+
+            var lblInterval = UiTheme.CreateFieldLabel(Strings.IsVi ? "Chu kỳ lặp:" : "Frequency:", 20, 19, uiFont, 92);
             cboIntervalType = new ComboBox
             {
-                Location = new Point(115, 58),
-                Width = 220,
+                Location = new Point(118, 17),
+                Width = 210,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             if (Strings.IsVi)
@@ -2465,38 +2495,32 @@ namespace FtpSysPro.Manager.UI
 
             chkEnabled = new CheckBox
             {
-                Text = Strings.IsVi ? "Kích hoạt lịch này" : "Enable schedule",
-                Location = new Point(355, 60),
+                Text = Strings.IsVi ? "Kích hoạt" : "Enabled",
+                Location = new Point(346, 19),
                 AutoSize = true,
-                Checked = true
+                Checked = true,
+                ForeColor = UiTheme.TextPrimary
             };
 
-            // 3. Dedicated row for 12h / 24h format selector inside grpSettings (zero overlap/clipping)
+            var divTop = UiTheme.CreateDivider(20, 56, 444);
+
+            // 3. Dedicated row for 12h / 24h format selector (zero overlap/clipping)
             pnlTimeFormat = new FlowLayoutPanel
             {
-                Location = new Point(15, 22),
-                Size = new Size(445, 26),
+                Location = new Point(20, 68),
+                Size = new Size(444, 28),
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
-                Margin = new Padding(0)
+                Margin = new Padding(0),
+                BackColor = UiTheme.CardBack
             };
-            var lblTimeFmt = new Label { Text = Strings.IsVi ? "Định dạng giờ:" : "Time format:", AutoSize = true, Margin = new Padding(0, 5, 10, 0) };
-            rbTime24h = new RadioButton { Text = Strings.IsVi ? "24 giờ" : "24-hour", AutoSize = true, Checked = true, Margin = new Padding(0, 3, 14, 0) };
-            rbTime12h = new RadioButton { Text = Strings.IsVi ? "12 giờ (AM/PM)" : "12-hour (AM/PM)", AutoSize = true, Margin = new Padding(0, 3, 0, 0) };
+            var lblTimeFmt = new Label { Text = Strings.IsVi ? "Định dạng giờ:" : "Time format:", AutoSize = true, ForeColor = UiTheme.TextLabel, Margin = new Padding(0, 4, 12, 0) };
+            rbTime24h = new RadioButton { Text = Strings.IsVi ? "24 giờ" : "24-hour", AutoSize = true, Checked = true, ForeColor = UiTheme.TextPrimary, Margin = new Padding(0, 2, 16, 0) };
+            rbTime12h = new RadioButton { Text = Strings.IsVi ? "12 giờ (AM/PM)" : "12-hour (AM/PM)", AutoSize = true, ForeColor = UiTheme.TextPrimary, Margin = new Padding(0, 2, 0, 0) };
             pnlTimeFormat.Controls.AddRange(new Control[] { lblTimeFmt, rbTime24h, rbTime12h });
 
             rbTime24h.CheckedChanged += (s, e) => { if (rbTime24h.Checked) UpdateTimePickerFormats(); };
             rbTime12h.CheckedChanged += (s, e) => { if (rbTime12h.Checked) UpdateTimePickerFormats(); };
-
-            // 4. Main Settings GroupBox
-            var grpSettings = new GroupBox
-            {
-                Text = Strings.IsVi ? "Thiết lập thời gian & Chu kỳ" : "Time & Interval Settings",
-                Location = new Point(20, 95),
-                Size = new Size(480, 255),
-                Font = new Font("Segoe UI", 9F)
-            };
-            Height = 445;
 
             pnlDaily = CreateDailyPanel();
             pnlWeekly = CreateWeeklyPanel();
@@ -2504,14 +2528,16 @@ namespace FtpSysPro.Manager.UI
             pnlRepeat = CreateRepeatPanel();
             pnlOnce = CreateOncePanel();
 
-            pnlDaily.Location = new Point(15, 52);
-            pnlWeekly.Location = new Point(15, 52);
-            pnlMonthly.Location = new Point(15, 52);
-            pnlRepeat.Location = new Point(15, 52);
-            pnlOnce.Location = new Point(15, 52);
+            foreach (var sub in new[] { pnlDaily, pnlWeekly, pnlMonthly, pnlRepeat, pnlOnce })
+            {
+                sub.BackColor = UiTheme.CardBack;
+                sub.Location = new Point(20, 102);
+            }
 
-            grpSettings.Controls.Add(pnlTimeFormat);
-            grpSettings.Controls.AddRange(new Control[] { pnlDaily, pnlWeekly, pnlMonthly, pnlRepeat, pnlOnce });
+            cardSettings.Controls.AddRange(new Control[] {
+                lblInterval, cboIntervalType, chkEnabled, divTop,
+                pnlTimeFormat, pnlDaily, pnlWeekly, pnlMonthly, pnlRepeat, pnlOnce
+            });
 
             cboIntervalType.SelectedIndexChanged += (s, e) =>
             {
@@ -2522,27 +2548,37 @@ namespace FtpSysPro.Manager.UI
                 pnlRepeat.Visible = cboIntervalType.SelectedIndex == 4;
             };
 
-            // 5. Bottom Action Buttons
+            // 5. Bottom Footer Bar
+            var pnlFooter = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 56,
+                BackColor = UiTheme.HeaderBack
+            };
+            pnlFooter.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, pnlFooter.Width, 0);
+                }
+            };
+
             var btnOk = new Button
             {
-                Text = "💾 " + Strings.Save,
-                Location = new Point(290, 362),
-                Size = new Size(105, 32),
-                BackColor = Color.FromArgb(0, 120, 215),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Text = Strings.Save,
+                Location = new Point(296, 12),
+                Size = new Size(106, 32)
             };
-            btnOk.FlatAppearance.BorderSize = 0;
+            UiTheme.StylePrimaryButton(btnOk, boldFont);
 
             var btnCancel = new Button
             {
                 Text = Strings.Cancel,
                 DialogResult = DialogResult.Cancel,
-                Location = new Point(405, 362),
-                Size = new Size(95, 32),
-                FlatStyle = FlatStyle.Flat
+                Location = new Point(410, 12),
+                Size = new Size(94, 32)
             };
+            UiTheme.StyleSecondaryButton(btnCancel, uiFont);
 
             btnOk.Click += (s, e) =>
             {
@@ -2554,11 +2590,12 @@ namespace FtpSysPro.Manager.UI
                 Close();
             };
 
+            pnlFooter.Controls.AddRange(new Control[] { btnOk, btnCancel });
+
             Controls.AddRange(new Control[] {
                 pnlModeBanner,
-                lblInterval, cboIntervalType, chkEnabled,
-                grpSettings,
-                btnOk, btnCancel
+                cardSettings,
+                pnlFooter
             });
 
             AcceptButton = btnOk;
@@ -2880,6 +2917,16 @@ namespace FtpSysPro.Manager.UI
             _schedule.RepeatStartTime = dtpRepeatStart.Value.ToString("HH:mm");
             _schedule.RepeatEndTime = dtpRepeatEnd.Value.ToString("HH:mm");
             _schedule.RunOnceLocalTime = dtpOnce.Value;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _schedUiFont?.Dispose();
+                _schedBoldFont?.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 }

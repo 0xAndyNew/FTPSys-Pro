@@ -28,7 +28,7 @@ namespace FtpSysPro.Manager.UI
         private CheckBox chkMinimizeOnClose;
 
         // SMTP
-        private GroupBox grpSmtp;
+        private Panel grpSmtp;
         private CheckBox chkSmtpEnabled;
         private TextBox txtSmtpHost;
         private NumericUpDown numSmtpPort;
@@ -54,89 +54,94 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponents()
         {
-            _uiFont = new Font("Segoe UI", 9F);
+            _uiFont = new Font("Segoe UI", 9.5F);
             _boldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
 
             Text = Strings.AppName + " - " + Strings.Settings;
-            Size = new Size(650, 560);
+            Size = new Size(660, 560);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             Font = _uiFont;
+            BackColor = UiTheme.CanvasBack;
+            ForeColor = UiTheme.TextPrimary;
 
             var tabControl = new TabControl { Dock = DockStyle.Fill };
 
             // General Tab
-            var pageGeneral = new TabPage(Strings.TabGeneral) { Padding = new Padding(15) };
+            var pageGeneral = new TabPage(Strings.TabGeneral) { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
 
-            var lblLang = new Label
-            {
-                Text = Strings.IsVi ? "Ngôn ngữ giao diện:" : "User Interface Language:",
-                Location = new Point(15, 20),
-                AutoSize = true
-            };
+            var cardGeneral = UiTheme.CreateCard(18, 16, 600, 184);
+            var lblGenTitle = UiTheme.CreateSectionTitle(Strings.IsVi ? "Cấu hình chung" : "General Preferences", 20, 14, _boldFont);
+            var divGen = UiTheme.CreateDivider(20, 42, 560);
+
+            var lblLang = UiTheme.CreateFieldLabel(Strings.IsVi ? "Ngôn ngữ giao diện:" : "User Interface Language:", 20, 58, _uiFont, 215);
             cboLanguage = new ComboBox
             {
-                Location = new Point(260, 17),
-                Width = 200,
+                Location = new Point(242, 56),
+                Width = 240,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             cboLanguage.Items.AddRange(new object[] { "English (Default)", "Tiếng Việt" });
             cboLanguage.SelectedIndex = 0;
 
-            var lblConcurrent = new Label
-            {
-                Text = Strings.IsVi ? "Giới hạn số Job chạy đồng thời:" : "Maximum concurrent jobs:",
-                Location = new Point(15, 60),
-                AutoSize = true
-            };
+            var lblConcurrent = UiTheme.CreateFieldLabel(Strings.IsVi ? "Giới hạn số Job chạy đồng thời:" : "Maximum concurrent jobs:", 20, 98, _uiFont, 215);
             numMaxConcurrent = new NumericUpDown
             {
-                Location = new Point(260, 58),
+                Location = new Point(242, 96),
                 Width = 80,
                 Minimum = 1,
                 Maximum = 10,
                 Value = 2
             };
 
-            var lblKeepLogs = new Label
-            {
-                Text = Strings.IsVi ? "Thời hạn lưu trữ nhật ký (ngày):" : "Keep logs duration (days):",
-                Location = new Point(15, 100),
-                AutoSize = true
-            };
+            var lblKeepLogs = UiTheme.CreateFieldLabel(Strings.IsVi ? "Thời hạn lưu trữ nhật ký (ngày):" : "Keep logs duration (days):", 20, 138, _uiFont, 215);
             numKeepLogsDays = new NumericUpDown
             {
-                Location = new Point(260, 98),
+                Location = new Point(242, 136),
                 Width = 80,
                 Minimum = 1,
                 Maximum = 365,
                 Value = 30
             };
 
+            cardGeneral.Controls.AddRange(new Control[] {
+                lblGenTitle, divGen,
+                lblLang, cboLanguage,
+                lblConcurrent, numMaxConcurrent,
+                lblKeepLogs, numKeepLogsDays
+            });
+
+            var cardStartup = UiTheme.CreateCard(18, 214, 600, 152);
+            var lblStartupTitle = UiTheme.CreateSectionTitle(Strings.IsVi ? "Khởi động & Khay hệ thống" : "Startup & System Tray", 20, 14, _boldFont);
+            var divStartup = UiTheme.CreateDivider(20, 42, 560);
+
             chkStartWithWindows = new CheckBox
             {
                 Text = Strings.SettingStartWithWindows,
-                Location = new Point(15, 140),
+                Location = new Point(20, 54),
                 AutoSize = true,
-                Font = _boldFont
+                Font = _boldFont,
+                ForeColor = UiTheme.TextPrimary
             };
 
             chkStartMinimized = new CheckBox
             {
                 Text = Strings.SettingStartMinimized,
-                Location = new Point(36, 168),
+                Location = new Point(42, 84),
                 AutoSize = true,
-                Checked = true
+                Checked = true,
+                ForeColor = UiTheme.TextPrimary
             };
 
             chkMinimizeOnClose = new CheckBox
             {
                 Text = Strings.SettingMinimizeOnClose,
-                Location = new Point(15, 202),
+                Location = new Point(20, 114),
                 AutoSize = true,
-                Checked = true
+                Checked = true,
+                ForeColor = UiTheme.TextPrimary
             };
 
             chkStartWithWindows.CheckedChanged += (s, e) =>
@@ -144,48 +149,55 @@ namespace FtpSysPro.Manager.UI
                 chkStartMinimized.Enabled = chkStartWithWindows.Checked;
             };
 
-            pageGeneral.Controls.AddRange(new Control[] {
-                lblLang, cboLanguage,
-                lblConcurrent, numMaxConcurrent,
-                lblKeepLogs, numKeepLogsDays,
+            cardStartup.Controls.AddRange(new Control[] {
+                lblStartupTitle, divStartup,
                 chkStartWithWindows, chkStartMinimized, chkMinimizeOnClose
             });
 
+            pageGeneral.Controls.AddRange(new Control[] { cardGeneral, cardStartup });
+
             // SMTP Tab
-            var pageSmtp = new TabPage(Strings.IsVi ? "Máy chủ Email (SMTP)" : "Email Server (SMTP)") { Padding = new Padding(15) };
+            var pageSmtp = new TabPage(Strings.IsVi ? "Máy chủ Email (SMTP)" : "Email Server (SMTP)") { BackColor = UiTheme.CanvasBack, Padding = new Padding(0) };
+
+            var cardSmtp = UiTheme.CreateCard(18, 16, 600, 396);
 
             chkSmtpEnabled = new CheckBox
             {
                 Text = Strings.IsVi ? "Kích hoạt dịch vụ thông báo & cảnh báo qua Email" : "Enable email notifications & alerts",
-                Location = new Point(15, 15),
-                AutoSize = true
+                Location = new Point(20, 13),
+                AutoSize = true,
+                Font = _boldFont,
+                ForeColor = UiTheme.TextPrimary
             };
+            var divSmtp = UiTheme.CreateDivider(20, 44, 560);
 
-            grpSmtp = new GroupBox
+            grpSmtp = new Panel
             {
-                Text = Strings.IsVi ? "Cấu hình máy chủ gửi thư SMTP" : "SMTP Server Configuration",
-                Location = new Point(15, 45),
-                Size = new Size(590, 350)
+                Location = new Point(1, 46),
+                Size = new Size(598, 348),
+                BackColor = UiTheme.CardBack
             };
 
-            var lblHost = new Label { Text = Strings.IsVi ? "Máy chủ SMTP:" : "SMTP Host:", Location = new Point(15, 28), AutoSize = true };
-            txtSmtpHost = new TextBox { Location = new Point(205, 25), Width = 230 };
-            var lblPort = new Label { Text = Strings.FtpPort, Location = new Point(445, 28), AutoSize = true };
-            numSmtpPort = new NumericUpDown { Location = new Point(500, 25), Width = 70, Minimum = 1, Maximum = 65535, Value = 587 };
+            var lblHost = UiTheme.CreateFieldLabel(Strings.IsVi ? "Máy chủ SMTP:" : "SMTP Host:", 19, 18, _uiFont, 175);
+            txtSmtpHost = new TextBox { Location = new Point(200, 16), Width = 250 };
+            var lblPort = UiTheme.CreateFieldLabel(Strings.FtpPort, 460, 18, _uiFont, 40);
+            numSmtpPort = new NumericUpDown { Location = new Point(504, 16), Width = 74, Minimum = 1, Maximum = 65535, Value = 587 };
 
             // Stack SSL and STARTTLS vertically so labels never overlap or clip at high DPI
             chkSmtpSsl = new CheckBox
             {
                 Text = Strings.IsVi ? "SSL trực tiếp (Cổng 465)" : "Direct SSL (Port 465)",
-                Location = new Point(205, 58),
-                AutoSize = true
+                Location = new Point(200, 52),
+                AutoSize = true,
+                ForeColor = UiTheme.TextPrimary
             };
             chkSmtpStartTls = new CheckBox
             {
                 Text = Strings.IsVi ? "STARTTLS (Khuyến nghị - Cổng 587)" : "STARTTLS (Recommended - Port 587)",
-                Location = new Point(205, 84),
+                Location = new Point(200, 78),
                 AutoSize = true,
-                Checked = true
+                Checked = true,
+                ForeColor = UiTheme.TextPrimary
             };
 
             chkSmtpSsl.CheckedChanged += (s, e) =>
@@ -207,20 +219,23 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            var lblUser = new Label { Text = Strings.Username, Location = new Point(15, 120), AutoSize = true };
-            txtSmtpUser = new TextBox { Location = new Point(205, 117), Width = 365 };
+            var divSmtpAuth = UiTheme.CreateDivider(19, 112, 560);
 
-            var lblPass = new Label { Text = Strings.Password, Location = new Point(15, 155), AutoSize = true };
-            txtSmtpPass = new TextBox { Location = new Point(205, 152), Width = 365, UseSystemPasswordChar = true };
+            var lblUser = UiTheme.CreateFieldLabel(Strings.Username, 19, 128, _uiFont, 175);
+            txtSmtpUser = new TextBox { Location = new Point(200, 126), Width = 378 };
+
+            var lblPass = UiTheme.CreateFieldLabel(Strings.Password, 19, 166, _uiFont, 175);
+            txtSmtpPass = new TextBox { Location = new Point(200, 164), Width = 378, UseSystemPasswordChar = true };
             txtSmtpPass.TextChanged += (s, e) => { if (!_isLoading) _smtpPasswordModified = true; };
 
-            var lblFrom = new Label { Text = Strings.IsVi ? "Email người gửi (From):" : "Sender Email (From):", Location = new Point(15, 190), AutoSize = true };
-            txtSmtpFrom = new TextBox { Location = new Point(205, 187), Width = 365 };
+            var lblFrom = UiTheme.CreateFieldLabel(Strings.IsVi ? "Email người gửi (From):" : "Sender Email (From):", 19, 204, _uiFont, 175);
+            txtSmtpFrom = new TextBox { Location = new Point(200, 202), Width = 378 };
 
-            var lblDisplayName = new Label { Text = Strings.IsVi ? "Tên hiển thị người gửi:" : "Sender Display Name:", Location = new Point(15, 225), AutoSize = true };
-            txtSmtpDisplayName = new TextBox { Location = new Point(205, 222), Width = 365, Text = new SmtpSettings().FromDisplayName };
+            var lblDisplayName = UiTheme.CreateFieldLabel(Strings.IsVi ? "Tên hiển thị người gửi:" : "Sender Display Name:", 19, 242, _uiFont, 175);
+            txtSmtpDisplayName = new TextBox { Location = new Point(200, 240), Width = 378, Text = new SmtpSettings().FromDisplayName };
 
-            btnTestEmail = new Button { Text = Strings.SendTestEmail + "...", Location = new Point(205, 270), Size = new Size(180, 32) };
+            btnTestEmail = new Button { Text = Strings.SendTestEmail + "...", Location = new Point(200, 288), Size = new Size(185, 32) };
+            UiTheme.StyleAccentOutlineButton(btnTestEmail, _boldFont);
             btnTestEmail.Click += async (s, e) =>
             {
                 if (!ValidateSmtp(out var validationErr))
@@ -294,35 +309,41 @@ namespace FtpSysPro.Manager.UI
 
             grpSmtp.Controls.AddRange(new Control[] {
                 lblHost, txtSmtpHost, lblPort, numSmtpPort,
-                chkSmtpSsl, chkSmtpStartTls,
+                chkSmtpSsl, chkSmtpStartTls, divSmtpAuth,
                 lblUser, txtSmtpUser, lblPass, txtSmtpPass,
                 lblFrom, txtSmtpFrom, lblDisplayName, txtSmtpDisplayName,
                 btnTestEmail
             });
 
-            pageSmtp.Controls.AddRange(new Control[] { chkSmtpEnabled, grpSmtp });
+            cardSmtp.Controls.AddRange(new Control[] { chkSmtpEnabled, divSmtp, grpSmtp });
+            pageSmtp.Controls.Add(cardSmtp);
 
             tabControl.TabPages.Add(pageGeneral);
             tabControl.TabPages.Add(pageSmtp);
 
-            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 50 };
+            var pnlBottom = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = UiTheme.HeaderBack };
+            pnlBottom.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, pnlBottom.Width, 0);
+                }
+            };
             var btnOk = new Button
             {
-                Text = "💾 " + Strings.Save,
-                Location = new Point(435, 10),
-                Size = new Size(100, 30),
-                BackColor = Color.FromArgb(0, 120, 215),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = _boldFont
+                Text = Strings.Save,
+                Location = new Point(422, 12),
+                Size = new Size(112, 32)
             };
+            UiTheme.StylePrimaryButton(btnOk, _boldFont);
             var btnCancel = new Button
             {
                 Text = Strings.Cancel,
                 DialogResult = DialogResult.Cancel,
-                Location = new Point(545, 10),
-                Size = new Size(80, 30)
+                Location = new Point(542, 12),
+                Size = new Size(88, 32)
             };
+            UiTheme.StyleSecondaryButton(btnCancel, _uiFont);
 
             btnOk.Click += (s, e) =>
             {
