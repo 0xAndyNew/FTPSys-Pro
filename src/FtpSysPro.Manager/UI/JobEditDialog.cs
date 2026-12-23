@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using FtpSysPro.Core.Config;
+using FtpSysPro.Core.Destinations;
 using FtpSysPro.Core.Engine;
 using FtpSysPro.Core.Models;
 using FtpSysPro.Core.Resources;
@@ -101,6 +102,9 @@ namespace FtpSysPro.Manager.UI
         private TextBox txtFtpRemotePath;
         private ComboBox cboFtpEncryption;
         private CheckBox chkFtpPassive;
+        private Button btnTestFtp;
+        private Label lblFtpTestStatus;
+        private System.Threading.CancellationTokenSource _ftpTestCts;
 
         private TextBox txtSftpHost;
         private NumericUpDown numSftpPort;
@@ -1307,13 +1311,208 @@ namespace FtpSysPro.Manager.UI
 
             chkFtpPassive = new CheckBox { Text = Strings.FtpPassiveMode, Location = new Point(260, 210), AutoSize = true, Checked = true };
 
+            btnTestFtp = new Button
+            {
+                Text = "🔌 " + Strings.TestConnection,
+                Location = new Point(0, 250),
+                Size = new Size(190, 32),
+                BackColor = Color.FromArgb(240, 246, 255),
+                ForeColor = Color.FromArgb(0, 90, 170),
+                FlatStyle = FlatStyle.Flat,
+                Font = _stepBoldFont,
+                Cursor = Cursors.Hand
+            };
+            btnTestFtp.FlatAppearance.BorderColor = Color.FromArgb(0, 120, 215);
+            btnTestFtp.Click += async (s, e) => await TestFtpConnectionAsync();
+
+            lblFtpTestStatus = new Label
+            {
+                Location = new Point(200, 250),
+                Size = new Size(475, 62),
+                AutoSize = false,
+                Text = string.Empty,
+                ForeColor = Color.DimGray
+            };
+
+            EventHandler resetFtpStatus = (s, e) =>
+            {
+                if (!_isLoading && lblFtpTestStatus != null)
+                {
+                    lblFtpTestStatus.Text = string.Empty;
+                }
+            };
+            txtFtpHost.TextChanged += resetFtpStatus;
+            numFtpPort.ValueChanged += resetFtpStatus;
+            txtFtpUser.TextChanged += resetFtpStatus;
+            txtFtpPass.TextChanged += resetFtpStatus;
+            txtFtpRemotePath.TextChanged += resetFtpStatus;
+            cboFtpEncryption.SelectedIndexChanged += resetFtpStatus;
+            chkFtpPassive.CheckedChanged += resetFtpStatus;
+
             pnl.Controls.AddRange(new Control[] {
                 lblHost, txtFtpHost, lblPort, numFtpPort,
                 lblUser, txtFtpUser, lblPass, txtFtpPass,
                 lblRemote, txtFtpRemotePath,
-                lblEnc, cboFtpEncryption, chkFtpPassive
+                lblEnc, cboFtpEncryption, chkFtpPassive,
+                btnTestFtp, lblFtpTestStatus
             });
             return pnl;
+        }
+
+        private async Task TestFtpConnectionAsync()
+        {
+            var host = txtFtpHost.Text.Trim();
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                MessageBox.Show(this,
+                    Strings.IsVi ? "Vui lòng nhập địa chỉ máy chủ FTP trước khi kiểm tra kết nối." : "Please enter the FTP server host before testing connection.",
+                    Strings.IsVi ? "Thiếu thông tin" : "Missing Information",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                txtFtpHost.Focus();
+                return;
+            }
+
+            var ftpConfig = new DestinationConfig
+            {
+                Type = DestinationType.Ftp,
+                FtpHost = host,
+                FtpPort = (int)numFtpPort.Value,
+                FtpUsername = txtFtpUser.Text.Trim(),
+                FtpRemotePath = string.IsNullOrWhiteSpace(txtFtpRemotePath.Text) ? "/" : txtFtpRemotePath.Text.Trim(),
+                FtpEncryption = (FtpEncryptionMode)Math.Max(0, cboFtpEncryption.SelectedIndex),
+                FtpPassiveMode = chkFtpPassive.Checked,
+                FtpValidateCertificate = _job.Destination?.FtpValidateCertificate ?? false
+            };
+
+            string plainPassword = (!_ftpPassModified && !string.IsNullOrEmpty(_origFtpPassProtected))
+                ? SecretProtector.Unprotect(_origFtpPassProtected)
+                : txtFtpPass.Text;
+
+            try { _ftpTestCts?.Cancel(); _ftpTestCts?.Dispose(); } catch { }
+            _ftpTestCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(25));
+            var ct = _ftpTestCts.Token;
+
+            btnTestFtp.Enabled = false;
+            btnTestFtp.Text = Strings.IsVi ? "⏳ Đang kiểm tra..." : "⏳ Testing...";
+            lblFtpTestStatus.ForeColor = Color.FromArgb(0, 90, 170);
+            lblFtpTestStatus.Text = Strings.IsVi
+                ? $"Đang kết nối tới {ftpConfig.FtpHost}:{ftpConfig.FtpPort}..."
+                : $"Connecting to {ftpConfig.FtpHost}:{ftpConfig.FtpPort}...";
+            Cursor = Cursors.WaitCursor;
+
+            try
+            {
+                var result = await Task.Run(async () =>
+                {
+                    using (var dest = new FtpDestination(ftpConfig, plainPassword))
+                    {
+                        return await dest.TestConnectionDetailedAsync(ct).ConfigureAwait(false);
+                    }
+                }, ct);
+
+                if (IsDisposed || Disposing) return;
+
+                var modeText = ftpConfig.FtpPassiveMode ? "Passive" : "Active";
+                var protocolText = cboFtpEncryption.SelectedItem?.ToString() ?? ftpConfig.FtpEncryption.ToString();
+
+                if (result.Success)
+                {
+                    string remoteStatus = result.RemotePathExists
+                        ? (Strings.IsVi
+                            ? $"Đã tồn tại ({result.ListedItemCount} mục)"
+                            : $"Exists ({result.ListedItemCount} items)")
+                        : (Strings.IsVi
+                            ? "Chưa tồn tại (sẽ tự động tạo khi sao lưu)"
+                            : "Does not exist yet (will be created automatically on backup)");
+
+                    lblFtpTestStatus.ForeColor = Color.ForestGreen;
+                    lblFtpTestStatus.Text = Strings.IsVi
+                        ? $"✔ Kết nối thành công ({result.ElapsedMs} ms)\nThư mục từ xa: {remoteStatus}"
+                        : $"✔ Connected successfully ({result.ElapsedMs} ms)\nRemote path: {remoteStatus}";
+
+                    string detailMsg = Strings.IsVi
+                        ? $"{Strings.TestConnectionSuccess}\n\n" +
+                          $"• Máy chủ: {ftpConfig.FtpHost}:{ftpConfig.FtpPort}\n" +
+                          $"• Giao thức: {protocolText} ({modeText})\n" +
+                          $"• Kênh dữ liệu ({modeText}): Hoạt động bình thường\n" +
+                          $"• Thư mục từ xa ({result.ResolvedRemotePath}): {remoteStatus}\n" +
+                          $"• Thời gian phản hồi: {result.ElapsedMs} ms"
+                        : $"{Strings.TestConnectionSuccess}\n\n" +
+                          $"• Server: {ftpConfig.FtpHost}:{ftpConfig.FtpPort}\n" +
+                          $"• Protocol: {protocolText} ({modeText})\n" +
+                          $"• Data channel ({modeText}): Verified\n" +
+                          $"• Remote path ({result.ResolvedRemotePath}): {remoteStatus}\n" +
+                          $"• Response time: {result.ElapsedMs} ms";
+
+                    MessageBox.Show(this,
+                        detailMsg,
+                        Strings.TestConnection,
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    var err = string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? (Strings.IsVi ? "Không thể kết nối tới máy chủ FTP." : "Unable to connect to the FTP server.")
+                        : result.ErrorMessage;
+
+                    lblFtpTestStatus.ForeColor = Color.Firebrick;
+                    lblFtpTestStatus.Text = (Strings.IsVi ? "✖ Kết nối thất bại: " : "✖ Connection failed: ") + err;
+
+                    string failMsg = Strings.IsVi
+                        ? $"{Strings.TestConnectionFailed}{err}\n\n" +
+                          "Vui lòng kiểm tra lại:\n" +
+                          "• Địa chỉ máy chủ (Host), cổng (Port) và kết nối mạng/Firewall\n" +
+                          "• Tài khoản đăng nhập và mật khẩu\n" +
+                          "• Giao thức bảo mật (None / Explicit TLS / Implicit TLS) và chế độ Passive Mode"
+                        : $"{Strings.TestConnectionFailed}{err}\n\n" +
+                          "Please verify:\n" +
+                          "• Server host, port, and network/firewall access\n" +
+                          "• Username and password\n" +
+                          "• Security protocol (None / Explicit TLS / Implicit TLS) and Passive Mode";
+
+                    MessageBox.Show(this,
+                        failMsg,
+                        Strings.TestConnection,
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (IsDisposed || Disposing) return;
+
+                string timeoutMsg = Strings.IsVi
+                    ? $"Hết thời gian chờ kết nối tới {ftpConfig.FtpHost}:{ftpConfig.FtpPort} (25 giây)."
+                    : $"Connection to {ftpConfig.FtpHost}:{ftpConfig.FtpPort} timed out (25 seconds).";
+
+                lblFtpTestStatus.ForeColor = Color.Firebrick;
+                lblFtpTestStatus.Text = "✖ " + timeoutMsg;
+
+                MessageBox.Show(this,
+                    Strings.TestConnectionFailed + timeoutMsg,
+                    Strings.TestConnection,
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch (Exception ex)
+            {
+                if (IsDisposed || Disposing) return;
+
+                lblFtpTestStatus.ForeColor = Color.Firebrick;
+                lblFtpTestStatus.Text = (Strings.IsVi ? "✖ Lỗi: " : "✖ Error: ") + ex.Message;
+
+                MessageBox.Show(this,
+                    Strings.TestConnectionFailed + ex.Message,
+                    Strings.TestConnection,
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    btnTestFtp.Enabled = true;
+                    btnTestFtp.Text = "🔌 " + Strings.TestConnection;
+                    Cursor = Cursors.Default;
+                }
+            }
         }
 
         private Panel CreateSftpPanel()
@@ -2065,6 +2264,7 @@ namespace FtpSysPro.Manager.UI
             if (disposing)
             {
                 try { _sourceScanCts?.Cancel(); } catch { }
+                try { _ftpTestCts?.Cancel(); _ftpTestCts?.Dispose(); } catch { }
                 try { _debounceTimer?.Stop(); _debounceTimer?.Dispose(); } catch { }
                 _uiFont?.Dispose();
                 _stepBoldFont?.Dispose();

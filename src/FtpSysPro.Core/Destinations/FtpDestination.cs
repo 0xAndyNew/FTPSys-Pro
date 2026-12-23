@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Security.Authentication;
@@ -10,6 +11,18 @@ using FtpSysPro.Core.Models;
 
 namespace FtpSysPro.Core.Destinations
 {
+    public sealed class FtpConnectionTestResult
+    {
+        public bool Success { get; set; }
+        public string WorkingDirectory { get; set; } = string.Empty;
+        public string ResolvedRemotePath { get; set; } = string.Empty;
+        public bool RemotePathExists { get; set; }
+        public bool DataChannelVerified { get; set; }
+        public int ListedItemCount { get; set; }
+        public long ElapsedMs { get; set; }
+        public string ErrorMessage { get; set; } = string.Empty;
+    }
+
     public class FtpDestination : IDestination
     {
         private readonly DestinationConfig _config;
@@ -122,6 +135,13 @@ namespace FtpSysPro.Core.Destinations
         internal string ResolveRemotePath(string path)
         {
             var baseRemote = (_config.FtpRemotePath ?? "/").Replace('\\', '/').TrimEnd('/');
+            var baseSegments = baseRemote.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var seg in baseSegments)
+            {
+                if (seg == "..")
+                    throw new UnauthorizedAccessException($"Path traversal blocked in FTP remote path '{_config.FtpRemotePath}'.");
+            }
+
             if (string.IsNullOrEmpty(baseRemote) || baseRemote == "/") baseRemote = "";
             else if (!baseRemote.StartsWith("/", StringComparison.Ordinal)) baseRemote = "/" + baseRemote;
 
@@ -163,6 +183,83 @@ namespace FtpSysPro.Core.Destinations
         public Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
         {
             return ExecuteLockedAsync(client => Task.FromResult(client.IsConnected), cancellationToken);
+        }
+
+        public async Task<FtpConnectionTestResult> TestConnectionDetailedAsync(CancellationToken cancellationToken = default)
+        {
+            var sw = Stopwatch.StartNew();
+            var result = new FtpConnectionTestResult();
+
+            if (string.IsNullOrWhiteSpace(_config.FtpHost))
+            {
+                sw.Stop();
+                result.ElapsedMs = sw.ElapsedMilliseconds;
+                result.ErrorMessage = "FTP host is not configured.";
+                return result;
+            }
+
+            try
+            {
+                result.ResolvedRemotePath = ResolveRemotePath(string.Empty);
+
+                await ExecuteLockedAsync(async client =>
+                {
+                    if (!client.IsConnected)
+                    {
+                        throw new IOException("FTP client is not connected.");
+                    }
+
+                    try
+                    {
+                        result.WorkingDirectory = await client.GetWorkingDirectory(cancellationToken).ConfigureAwait(false) ?? "/";
+                    }
+                    catch
+                    {
+                        result.WorkingDirectory = "/";
+                    }
+
+                    result.RemotePathExists = await client.DirectoryExists(result.ResolvedRemotePath, cancellationToken).ConfigureAwait(false);
+
+                    // Exercise the actual data channel (Passive/Active mode) via directory listing
+                    // so firewall/PASV/NAT misconfigurations are detected during connection testing.
+                    var listTarget = result.RemotePathExists
+                        ? result.ResolvedRemotePath
+                        : (string.IsNullOrEmpty(result.WorkingDirectory) ? "/" : result.WorkingDirectory);
+
+                    var listing = await client.GetListing(listTarget, cancellationToken).ConfigureAwait(false);
+                    result.DataChannelVerified = true;
+                    result.ListedItemCount = listing?.Length ?? 0;
+                    result.Success = true;
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                result.Success = false;
+                result.ErrorMessage = ExtractReadableError(ex);
+            }
+            finally
+            {
+                sw.Stop();
+                result.ElapsedMs = sw.ElapsedMilliseconds;
+            }
+
+            return result;
+        }
+
+        private static string ExtractReadableError(Exception ex)
+        {
+            if (ex == null) return "Unknown error";
+            if (ex.InnerException != null &&
+                !string.IsNullOrWhiteSpace(ex.InnerException.Message) &&
+                !ex.Message.Contains(ex.InnerException.Message, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"{ex.Message} ({ex.InnerException.Message})";
+            }
+            return ex.Message;
         }
 
         public Task EnsureDirectoryAsync(string remotePath, CancellationToken cancellationToken = default)
