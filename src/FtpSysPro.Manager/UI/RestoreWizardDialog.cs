@@ -90,7 +90,9 @@ namespace FtpSysPro.Manager.UI
 
         private Font _uiFont;
         private Font _boldFont;
+        private Font _smallFont;
         private Font _smallBoldFont;
+        private ContextMenuStrip _lvMenu;
 
         public RestoreWizardDialog(List<BackupJob> jobs, PipeClient pipeClient, string preselectedJobId = null, ConfigStore configStore = null)
         {
@@ -120,16 +122,20 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponents()
         {
-            _uiFont = new Font("Segoe UI", 9F);
-            _boldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
+            _uiFont = new Font("Segoe UI", 9.5F);
+            _boldFont = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+            _smallFont = new Font("Segoe UI", 8.5F);
             _smallBoldFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
 
             Text = Strings.AppName + " - " + Strings.Restore;
-            ClientSize = new Size(780, 685);
+            ClientSize = new Size(820, 730);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
+            ShowIcon = false;
+            BackColor = UiTheme.CanvasBack;
+            ForeColor = UiTheme.TextPrimary;
             Font = _uiFont;
 
             FormClosing += (s, e) =>
@@ -152,24 +158,27 @@ namespace FtpSysPro.Manager.UI
             };
             FormClosed += (s, e) => ClearRestorePreview();
 
+            const int cardX = 16;
+            const int cardW = 788;
+            const int innerX = 16;
+            const int innerW = cardW - 32;
+
             // ==========================================
             // Step 1: Nguồn phục hồi (Restoration Source)
             // ==========================================
-            var lblSource = new Label
-            {
-                Text = Strings.RestoreSource,
-                Location = new Point(20, 12),
-                AutoSize = true,
-                Font = _boldFont
-            };
+            var cardSource = UiTheme.CreateCard(cardX, 14, cardW, 146);
+            var lblSource = UiTheme.CreateSectionTitle(Strings.RestoreSource, innerX, 12, _boldFont);
+            lblSource.UseMnemonic = false;
+            var divSource = UiTheme.CreateDivider(innerX, 36, innerW);
 
             pnlRadios = new FlowLayoutPanel
             {
-                Location = new Point(20, 36),
-                Size = new Size(740, 28),
+                Location = new Point(innerX, 44),
+                Size = new Size(innerW, 26),
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
-                AutoSize = false
+                AutoSize = false,
+                BackColor = UiTheme.CardBack
             };
 
             rdoJob = new RadioButton
@@ -177,18 +186,24 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.RestoreFromJob,
                 AutoSize = true,
                 Checked = true,
-                Margin = new Padding(0, 0, 20, 0)
+                ForeColor = UiTheme.TextPrimary,
+                UseMnemonic = false,
+                Margin = new Padding(0, 0, 22, 0)
             };
             rdoFolder = new RadioButton
             {
                 Text = Strings.RestoreFromFolder,
                 AutoSize = true,
-                Margin = new Padding(0, 0, 20, 0)
+                ForeColor = UiTheme.TextPrimary,
+                UseMnemonic = false,
+                Margin = new Padding(0, 0, 22, 0)
             };
             rdoRemote = new RadioButton
             {
                 Text = Strings.RestoreFromRemote,
                 AutoSize = true,
+                ForeColor = UiTheme.TextPrimary,
+                UseMnemonic = false,
                 Margin = new Padding(0, 0, 0, 0)
             };
 
@@ -199,9 +214,9 @@ namespace FtpSysPro.Manager.UI
             pnlRadios.Controls.AddRange(new Control[] { rdoJob, rdoFolder, rdoRemote });
 
             // Panel 1: Job
-            pnlJob = new Panel { Location = new Point(20, 68), Size = new Size(740, 62), Visible = true };
-            var lblSelectJob = new Label { Text = Strings.IsVi ? "Chọn Job:" : "Select Job:", Location = new Point(0, 6), AutoSize = true };
-            cboJob = new ComboBox { Location = new Point(80, 3), Width = 520, DropDownStyle = ComboBoxStyle.DropDownList };
+            pnlJob = new Panel { Location = new Point(innerX, 74), Size = new Size(innerW, 62), Visible = true, BackColor = UiTheme.CardBack };
+            var lblSelectJob = UiTheme.CreateFieldLabel(Strings.IsVi ? "Chọn Job:" : "Select Job:", 0, 5, _uiFont, 84);
+            cboJob = new ComboBox { Location = new Point(88, 3), Width = 668, DropDownStyle = ComboBoxStyle.DropDownList };
             cboJob.SelectedIndexChanged += async (s, e) =>
             {
                 if (_isInitializing) return;
@@ -210,9 +225,9 @@ namespace FtpSysPro.Manager.UI
             pnlJob.Controls.AddRange(new Control[] { lblSelectJob, cboJob });
 
             // Panel 2: Folder
-            pnlFolder = new Panel { Location = new Point(20, 68), Size = new Size(740, 62), Visible = false };
-            var lblFolder = new Label { Text = Strings.IsVi ? "Thư mục:" : "Directory:", Location = new Point(0, 6), AutoSize = true };
-            txtSourceFolder = new TextBox { Location = new Point(80, 3), Width = 450 };
+            pnlFolder = new Panel { Location = new Point(innerX, 74), Size = new Size(innerW, 62), Visible = false, BackColor = UiTheme.CardBack };
+            var lblFolder = UiTheme.CreateFieldLabel(Strings.IsVi ? "Thư mục:" : "Directory:", 0, 5, _uiFont, 84);
+            txtSourceFolder = new TextBox { Location = new Point(88, 3), Width = 414 };
             txtSourceFolder.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter)
@@ -222,7 +237,8 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            btnBrowseSource = new Button { Text = Strings.Browse, Location = new Point(538, 2), Size = new Size(85, 26) };
+            btnBrowseSource = new Button { Text = Strings.Browse, Location = new Point(510, 2), Size = new Size(96, 27) };
+            UiTheme.StyleSecondaryButton(btnBrowseSource, _uiFont);
             btnBrowseSource.Click += async (s, e) =>
             {
                 var folder = FolderBrowserEx.SelectFolder(this, txtSourceFolder.Text, Strings.IsVi ? "Chọn thư mục chứa các bản sao lưu" : "Select folder containing backup sets");
@@ -232,47 +248,50 @@ namespace FtpSysPro.Manager.UI
                     await LoadBackupSetsForFolderAsync();
                 }
             };
-            btnScanFolder = new Button { Text = Strings.RestoreScan, Location = new Point(628, 2), Size = new Size(110, 26), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowOnly };
+            btnScanFolder = new Button { Text = Strings.RestoreScan, Location = new Point(614, 2), Size = new Size(142, 27), UseMnemonic = false };
+            UiTheme.StyleAccentOutlineButton(btnScanFolder, _uiFont);
             btnScanFolder.Click += async (s, e) => await LoadBackupSetsForFolderAsync();
             var lblFolderHint = new Label
             {
-                Text = Strings.IsVi ? "(Chọn thư mục trên máy tính, ổ cứng USB hoặc chia sẻ mạng UNC chứa dữ liệu sao lưu)" : "(Select local directory, USB drive, or UNC share containing backup sets)",
-                Location = new Point(80, 32),
+                Text = Strings.IsVi ? "Chọn thư mục trên máy tính, ổ cứng USB hoặc chia sẻ mạng UNC chứa dữ liệu sao lưu." : "Select a local directory, USB drive, or UNC share containing backup sets.",
+                Location = new Point(88, 34),
                 AutoSize = true,
-                ForeColor = Color.DimGray
+                Font = _smallFont,
+                ForeColor = UiTheme.TextMuted
             };
             pnlFolder.Controls.AddRange(new Control[] { lblFolder, txtSourceFolder, btnBrowseSource, btnScanFolder, lblFolderHint });
 
             // Panel 3: Remote FTP/SFTP (with FTPS encryption, Passive mode, and SFTP Key support)
-            pnlRemote = new Panel { Location = new Point(20, 68), Size = new Size(740, 68), Visible = false };
-            var lblProto = new Label { Text = Strings.IsVi ? "Giao thức:" : "Proto:", Location = new Point(0, 6), AutoSize = true };
-            cboRemoteProto = new ComboBox { Location = new Point(65, 3), Width = 85, DropDownStyle = ComboBoxStyle.DropDownList };
+            pnlRemote = new Panel { Location = new Point(innerX, 74), Size = new Size(innerW, 64), Visible = false, BackColor = UiTheme.CardBack };
+            var lblProto = UiTheme.CreateFieldLabel(Strings.IsVi ? "Giao thức:" : "Proto:", 0, 5, _uiFont);
+            cboRemoteProto = new ComboBox { Location = new Point(74, 2), Width = 96, DropDownStyle = ComboBoxStyle.DropDownList };
             cboRemoteProto.Items.AddRange(new object[] { "FTP / FTPS", "SFTP" });
             cboRemoteProto.SelectedIndex = 0;
 
-            var lblHost = new Label { Text = "Host:", Location = new Point(155, 6), AutoSize = true };
-            txtRemoteHost = new TextBox { Location = new Point(190, 3), Width = 150 };
+            var lblHost = UiTheme.CreateFieldLabel("Host:", 178, 5, _uiFont);
+            txtRemoteHost = new TextBox { Location = new Point(218, 2), Width = 148 };
 
-            var lblPort = new Label { Text = "Port:", Location = new Point(345, 6), AutoSize = true };
-            numRemotePort = new NumericUpDown { Location = new Point(380, 3), Width = 55, Minimum = 1, Maximum = 65535, Value = 21 };
+            var lblPort = UiTheme.CreateFieldLabel("Port:", 374, 5, _uiFont);
+            numRemotePort = new NumericUpDown { Location = new Point(410, 2), Width = 58, Minimum = 1, Maximum = 65535, Value = 21 };
 
-            var lblUser = new Label { Text = "User:", Location = new Point(440, 6), AutoSize = true };
-            txtRemoteUser = new TextBox { Location = new Point(478, 3), Width = 100 };
+            var lblUser = UiTheme.CreateFieldLabel("User:", 476, 5, _uiFont);
+            txtRemoteUser = new TextBox { Location = new Point(514, 2), Width = 96 };
 
-            var lblPass = new Label { Text = "Pass:", Location = new Point(585, 6), AutoSize = true };
-            txtRemotePass = new TextBox { Location = new Point(625, 3), Width = 110, UseSystemPasswordChar = true };
+            var lblPass = UiTheme.CreateFieldLabel("Pass:", 618, 5, _uiFont);
+            txtRemotePass = new TextBox { Location = new Point(656, 2), Width = 100, UseSystemPasswordChar = true };
 
-            var lblRemotePath = new Label { Text = Strings.IsVi ? "Đường dẫn:" : "Path:", Location = new Point(0, 37), AutoSize = true };
-            txtRemotePath = new TextBox { Location = new Point(65, 34), Width = 155, Text = "/" };
+            var lblRemotePath = UiTheme.CreateFieldLabel(Strings.IsVi ? "Đường dẫn:" : "Path:", 0, 36, _uiFont);
+            txtRemotePath = new TextBox { Location = new Point(74, 33), Width = 166, Text = "/" };
 
-            cboRemoteFtpEnc = new ComboBox { Location = new Point(226, 34), Width = 145, DropDownStyle = ComboBoxStyle.DropDownList };
+            cboRemoteFtpEnc = new ComboBox { Location = new Point(248, 33), Width = 160, DropDownStyle = ComboBoxStyle.DropDownList };
             cboRemoteFtpEnc.Items.AddRange(new object[] { "FTP (Plain)", "FTPS (Explicit TLS)", "FTPS (Implicit TLS)" });
             cboRemoteFtpEnc.SelectedIndex = 0;
 
-            chkRemoteFtpPassive = new CheckBox { Text = "Passive", Location = new Point(378, 36), AutoSize = true, Checked = true };
+            chkRemoteFtpPassive = new CheckBox { Text = "Passive", Location = new Point(418, 35), AutoSize = true, Checked = true, ForeColor = UiTheme.TextPrimary };
 
-            txtRemoteSftpKey = new TextBox { Location = new Point(226, 34), Width = 185, Visible = false };
-            btnBrowseRemoteKey = new Button { Text = "Key...", Location = new Point(415, 33), Size = new Size(55, 25), Visible = false };
+            txtRemoteSftpKey = new TextBox { Location = new Point(248, 33), Width = 204, Visible = false };
+            btnBrowseRemoteKey = new Button { Text = "Key...", Location = new Point(458, 32), Size = new Size(64, 27), Visible = false };
+            UiTheme.StyleSecondaryButton(btnBrowseRemoteKey, _uiFont);
             btnBrowseRemoteKey.Click += (s, e) =>
             {
                 using (var ofd = new OpenFileDialog { Title = "Select SFTP Private Key" })
@@ -292,7 +311,14 @@ namespace FtpSysPro.Manager.UI
                 btnBrowseRemoteKey.Visible = isSftp;
             };
 
-            btnRemoteScan = new Button { Text = "🔌 " + Strings.RestoreConnectAndScan, Location = new Point(595, 32), Size = new Size(140, 27) };
+            btnRemoteScan = new Button
+            {
+                Text = Strings.RestoreConnectAndScan,
+                Location = new Point(606, 32),
+                Size = new Size(150, 28),
+                UseMnemonic = false
+            };
+            UiTheme.StyleAccentOutlineButton(btnRemoteScan, _uiFont);
             btnRemoteScan.Click += async (s, e) => await LoadBackupSetsForRemoteAsync();
 
             pnlRemote.Controls.AddRange(new Control[] {
@@ -307,31 +333,38 @@ namespace FtpSysPro.Manager.UI
                 btnRemoteScan
             });
 
+            cardSource.Controls.AddRange(new Control[] { lblSource, divSource, pnlRadios, pnlJob, pnlFolder, pnlRemote });
+
             // ==========================================
             // Step 2: Lựa chọn điểm phục hồi (Restore Point)
             // ==========================================
-            var lblSets = new Label
-            {
-                Text = Strings.IsVi ? "2. Lựa chọn điểm phục hồi cần khôi phục (Full & Incremental):" : "2. Select Restore Point to restore (Full & Incremental):",
-                Location = new Point(20, 142),
-                AutoSize = true,
-                Font = _boldFont
-            };
+            var cardSets = UiTheme.CreateCard(cardX, 170, cardW, 198);
+            var lblSets = UiTheme.CreateSectionTitle(
+                Strings.IsVi ? "2. Lựa chọn điểm phục hồi cần khôi phục (Full & Incremental):" : "2. Select Restore Point to restore (Full & Incremental):",
+                innerX, 12, _boldFont);
+            lblSets.UseMnemonic = false;
+            var divSets = UiTheme.CreateDivider(innerX, 36, innerW);
+
             lvBackupSets = new ListView
             {
-                Location = new Point(20, 164),
-                Size = new Size(740, 155),
+                Location = new Point(innerX, 46),
+                Size = new Size(innerW, 140),
                 View = View.Details,
                 FullRowSelect = true,
                 MultiSelect = false,
-                HideSelection = false
+                HideSelection = false,
+                GridLines = true,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
+                ForeColor = UiTheme.TextPrimary,
+                Font = _uiFont
             };
-            lvBackupSets.Columns.Add(Strings.IsVi ? "Thời điểm tạo" : "Created (Local)", 140);
-            lvBackupSets.Columns.Add(Strings.IsVi ? "Chế độ" : "Mode", 85);
-            lvBackupSets.Columns.Add(Strings.IsVi ? "Mã điểm phục hồi" : "Restore Point ID", 225);
+            lvBackupSets.Columns.Add(Strings.IsVi ? "Thời điểm tạo" : "Created (Local)", 145);
+            lvBackupSets.Columns.Add(Strings.IsVi ? "Chế độ" : "Mode", 88);
+            lvBackupSets.Columns.Add(Strings.IsVi ? "Mã điểm phục hồi" : "Restore Point ID", 240);
             lvBackupSets.Columns.Add(Strings.IsVi ? "Số tệp" : "Files", 65);
-            lvBackupSets.Columns.Add(Strings.IsVi ? "Dung lượng" : "Size", 90);
-            lvBackupSets.Columns.Add(Strings.IsVi ? "Định dạng" : "Format", 100);
+            lvBackupSets.Columns.Add(Strings.IsVi ? "Dung lượng" : "Size", 95);
+            lvBackupSets.Columns.Add(Strings.IsVi ? "Định dạng" : "Format", 102);
             lvBackupSets.DoubleClick += async (s, e) =>
             {
                 if (lvBackupSets.SelectedItems.Count == 0 || _isRestoring) return;
@@ -369,25 +402,27 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
+            cardSets.Controls.AddRange(new Control[] { lblSets, divSets, lvBackupSets });
+
             // ==========================================
             // Step 3: Cấu hình phục hồi & Thư mục đích
             // ==========================================
-            var lblTarget = new Label
-            {
-                Text = Strings.IsVi ? "3. Cấu hình phục hồi dữ liệu:" : "3. Restoration Configuration:",
-                Location = new Point(20, 329),
-                AutoSize = true,
-                Font = _boldFont
-            };
+            var cardConfig = UiTheme.CreateCard(cardX, 378, cardW, 240);
+            var lblTarget = UiTheme.CreateSectionTitle(
+                Strings.IsVi ? "3. Cấu hình phục hồi dữ liệu:" : "3. Restoration Configuration:",
+                innerX, 12, _boldFont);
+            lblTarget.UseMnemonic = false;
+            var divTarget = UiTheme.CreateDivider(innerX, 36, innerW);
 
-            var lblTargetDir = new Label { Text = Strings.IsVi ? "Thư mục đích (*):" : "Target Folder (*):", Location = new Point(20, 357), AutoSize = true };
-            txtTargetFolder = new TextBox { Location = new Point(135, 354), Width = 510 };
+            var lblTargetDir = UiTheme.CreateFieldLabel(Strings.IsVi ? "Thư mục đích (*):" : "Target Folder (*):", innerX, 50, _uiFont, 122);
+            txtTargetFolder = new TextBox { Location = new Point(142, 47), Width = 508 };
             txtTargetFolder.TextChanged += (s, e) =>
             {
                 if (!_isSettingTargetProgrammatically)
                     _targetManuallyEdited = !string.IsNullOrWhiteSpace(txtTargetFolder.Text);
             };
-            btnBrowseTarget = new Button { Text = Strings.Browse, Location = new Point(655, 352), Size = new Size(105, 27) };
+            btnBrowseTarget = new Button { Text = Strings.Browse, Location = new Point(658, 46), Size = new Size(114, 28) };
+            UiTheme.StyleSecondaryButton(btnBrowseTarget, _uiFont);
             btnBrowseTarget.Click += (s, e) =>
             {
                 var folder = FolderBrowserEx.SelectFolder(this, txtTargetFolder.Text, Strings.IsVi ? "Chọn thư mục đích tiếp nhận dữ liệu phục hồi" : "Select target directory for data restoration");
@@ -400,64 +435,71 @@ namespace FtpSysPro.Manager.UI
 
             chkSelectiveFolder = new CheckBox
             {
-                Location = new Point(20, 390),
-                AutoSize = true
+                Location = new Point(innerX, 84),
+                AutoSize = true,
+                ForeColor = UiTheme.TextPrimary,
+                UseMnemonic = false
             };
 
             lblSelectedSubFoldersCount = new Label
             {
                 Text = "",
-                Location = new Point(240, 392),
+                Location = new Point(260, 86),
                 AutoSize = true,
                 Font = _smallBoldFont,
-                ForeColor = Color.FromArgb(10, 80, 180)
+                ForeColor = UiTheme.AccentBlue,
+                UseMnemonic = false
             };
 
             lvSelectiveFolders = new ListView
             {
-                Location = new Point(20, 415),
-                Size = new Size(610, 85),
+                Location = new Point(innerX, 110),
+                Size = new Size(634, 86),
                 View = View.Details,
                 FullRowSelect = true,
                 GridLines = true,
                 MultiSelect = true,
                 ShowItemToolTips = true,
                 HeaderStyle = ColumnHeaderStyle.Nonclickable,
-                Font = new Font("Segoe UI", 9F),
+                Font = _uiFont,
                 BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
                 Enabled = false
             };
-            lvSelectiveFolders.Columns.Add(Strings.IsVi ? "Đường dẫn nguồn" : "Source Path", 415);
-            lvSelectiveFolders.Columns.Add(Strings.IsVi ? "Dung lượng" : "Size", 170);
+            lvSelectiveFolders.Columns.Add(Strings.IsVi ? "Đường dẫn nguồn" : "Source Path", 448);
+            lvSelectiveFolders.Columns.Add(Strings.IsVi ? "Dung lượng" : "Size", 164);
 
             btnBrowseSubFolder = new Button
             {
                 Text = Strings.SelectSubFolderBrowse,
-                Location = new Point(640, 415),
-                Size = new Size(120, 26),
+                Location = new Point(658, 110),
+                Size = new Size(114, 26),
                 Enabled = false,
-                FlatStyle = FlatStyle.System
+                UseMnemonic = false
             };
+            UiTheme.StyleAccentOutlineButton(btnBrowseSubFolder, _uiFont);
             btnBrowseSubFolder.Click += async (s, e) => await OpenRestoreItemPickerAsync();
 
             btnRemoveSubFolder = new Button
             {
                 Text = Strings.DeselectSelectedFolder,
-                Location = new Point(640, 444),
-                Size = new Size(120, 26),
+                Location = new Point(658, 140),
+                Size = new Size(114, 26),
                 Enabled = false,
-                FlatStyle = FlatStyle.System
+                UseMnemonic = false
             };
+            UiTheme.StyleSecondaryButton(btnRemoveSubFolder, _uiFont);
             btnRemoveSubFolder.Click += (s, e) => RemoveSelectedSubFolder();
 
             btnClearSubFolder = new Button
             {
                 Text = Strings.ClearAllSelectedFolders,
-                Location = new Point(640, 473),
-                Size = new Size(120, 26),
+                Location = new Point(658, 170),
+                Size = new Size(114, 26),
                 Enabled = false,
-                FlatStyle = FlatStyle.System
+                UseMnemonic = false
             };
+            UiTheme.StyleSecondaryButton(btnClearSubFolder, _uiFont);
             btnClearSubFolder.Click += (s, e) => ClearAllSubFolders();
 
             lvSelectiveFolders.DoubleClick += async (s, e) =>
@@ -477,11 +519,15 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            var lvMenu = new ContextMenuStrip();
-            var mnuRemoveItem = new ToolStripMenuItem(Strings.IsVi ? "🗑 Bỏ chọn mục này" : "🗑 Remove selected item", null, (s, e) => RemoveSelectedSubFolder());
-            var mnuClearAllItems = new ToolStripMenuItem(Strings.IsVi ? "❌ Xóa tất cả danh sách" : "❌ Clear all", null, (s, e) => ClearAllSubFolders());
-            lvMenu.Items.AddRange(new ToolStripItem[] { mnuRemoveItem, new ToolStripSeparator(), mnuClearAllItems });
-            lvSelectiveFolders.ContextMenuStrip = lvMenu;
+            _lvMenu = new ContextMenuStrip
+            {
+                Font = _uiFont,
+                Renderer = new ModernToolStripRenderer()
+            };
+            var mnuRemoveItem = new ToolStripMenuItem(Strings.IsVi ? "Bỏ chọn mục này" : "Remove selected item", null, (s, e) => RemoveSelectedSubFolder());
+            var mnuClearAllItems = new ToolStripMenuItem(Strings.IsVi ? "Xóa tất cả danh sách" : "Clear all", null, (s, e) => ClearAllSubFolders());
+            _lvMenu.Items.AddRange(new ToolStripItem[] { mnuRemoveItem, new ToolStripSeparator(), mnuClearAllItems });
+            lvSelectiveFolders.ContextMenuStrip = _lvMenu;
 
             chkSelectiveFolder.CheckedChanged += async (s, e) =>
             {
@@ -505,32 +551,61 @@ namespace FtpSysPro.Manager.UI
             chkOverwrite = new CheckBox
             {
                 Text = Strings.IsVi ? "Ghi đè tệp nếu đã tồn tại ở thư mục đích" : "Overwrite existing files in target directory",
-                Location = new Point(20, 512),
+                Location = new Point(innerX, 206),
                 AutoSize = true,
-                Checked = false
+                Checked = false,
+                ForeColor = UiTheme.TextPrimary
             };
 
-            lblPassword = new Label
+            lblPassword = UiTheme.CreateFieldLabel(
+                Strings.IsVi ? "Mật khẩu giải mã (AES-256):" : "Decryption Password:",
+                368, 207, _uiFont);
+            txtPassword = new TextBox { Location = new Point(550, 204), Width = 222, UseSystemPasswordChar = true };
+
+            cardConfig.Controls.AddRange(new Control[] {
+                lblTarget, divTarget,
+                lblTargetDir, txtTargetFolder, btnBrowseTarget,
+                chkSelectiveFolder, lblSelectedSubFoldersCount,
+                lvSelectiveFolders, btnBrowseSubFolder, btnRemoveSubFolder, btnClearSubFolder,
+                chkOverwrite, lblPassword, txtPassword
+            });
+
+            // ==========================================
+            // Step 4: Tiến độ & Thanh hành động (Footer)
+            // ==========================================
+            progressBar = new ProgressBar { Location = new Point(cardX, 626), Size = new Size(cardW, 14), Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 0, Visible = false };
+            lblStatus = new Label
             {
-                Text = Strings.IsVi ? "Mật khẩu giải mã (AES-256):" : "Decryption Password:",
-                Location = new Point(340, 513),
-                AutoSize = true
+                Location = new Point(cardX, 644),
+                Size = new Size(cardW, 22),
+                AutoSize = false,
+                Text = "",
+                Font = _smallFont,
+                ForeColor = UiTheme.TextMuted
             };
-            txtPassword = new TextBox { Location = new Point(530, 510), Width = 230, UseSystemPasswordChar = true };
 
-            // ==========================================
-            // Step 4: Tiến độ & Nút thực thi
-            // ==========================================
-            progressBar = new ProgressBar { Location = new Point(20, 544), Size = new Size(740, 18), Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 0, Visible = false };
-            lblStatus = new Label { Location = new Point(20, 567), Size = new Size(740, 30), AutoSize = false, Text = "" };
+            var pnlFooter = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 58,
+                BackColor = UiTheme.HeaderBack
+            };
+            pnlFooter.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, pnlFooter.Width, 0);
+                }
+            };
 
             btnViewLogs = new Button
             {
                 Text = Strings.ViewRestoreLogs,
-                Location = new Point(20, 616),
-                Size = new Size(165, 36),
-                FlatStyle = FlatStyle.System
+                Location = new Point(cardX, 12),
+                Size = new Size(165, 34),
+                UseMnemonic = false
             };
+            UiTheme.StyleSecondaryButton(btnViewLogs, _uiFont);
             btnViewLogs.Click += (s, e) =>
             {
                 using (var dlg = new LogViewerDialog(_configStore, null, null, "restore.log"))
@@ -541,32 +616,34 @@ namespace FtpSysPro.Manager.UI
 
             btnRestore = new Button
             {
-                Location = new Point(480, 616),
-                Size = new Size(175, 36),
-                BackColor = SystemColors.ControlLight,
-                ForeColor = SystemColors.GrayText,
-                FlatStyle = FlatStyle.Flat,
-                Font = _boldFont,
-                Enabled = false
+                Location = new Point(512, 12),
+                Size = new Size(184, 34),
+                Enabled = false,
+                UseMnemonic = false
             };
-            btnRestore.FlatAppearance.BorderSize = 1;
-            btnRestore.FlatAppearance.BorderColor = Color.FromArgb(0, 120, 215);
+            UiTheme.StylePrimaryButton(btnRestore, _boldFont);
 
-            btnRestore.EnabledChanged += (s, e) =>
+            void SyncRestoreButtonStyle()
             {
                 if (btnRestore.Enabled)
                 {
-                    btnRestore.BackColor = Color.FromArgb(0, 120, 215);
+                    btnRestore.BackColor = UiTheme.AccentBlue;
                     btnRestore.ForeColor = Color.White;
+                    btnRestore.FlatAppearance.BorderSize = 0;
                 }
                 else
                 {
-                    btnRestore.BackColor = SystemColors.ControlLight;
-                    btnRestore.ForeColor = SystemColors.GrayText;
+                    btnRestore.BackColor = Color.FromArgb(229, 234, 241);
+                    btnRestore.ForeColor = UiTheme.TextMuted;
+                    btnRestore.FlatAppearance.BorderSize = 1;
+                    btnRestore.FlatAppearance.BorderColor = UiTheme.CardBorder;
                 }
-            };
+            }
+            btnRestore.EnabledChanged += (s, e) => SyncRestoreButtonStyle();
+            SyncRestoreButtonStyle();
 
-            btnCancel = new Button { Text = Strings.Close, Location = new Point(665, 616), Size = new Size(95, 36) };
+            btnCancel = new Button { Text = Strings.Close, Location = new Point(704, 12), Size = new Size(100, 34) };
+            UiTheme.StyleSecondaryButton(btnCancel, _uiFont);
             btnCancel.Click += (s, e) =>
             {
                 if (_isRestoring)
@@ -584,15 +661,14 @@ namespace FtpSysPro.Manager.UI
 
             btnRestore.Click += async (s, e) => await ExecuteRestoreAsync();
 
+            pnlFooter.Controls.AddRange(new Control[] { btnViewLogs, btnRestore, btnCancel });
+
             Controls.AddRange(new Control[] {
-                lblSource, pnlRadios,
-                pnlJob, pnlFolder, pnlRemote,
-                lblSets, lvBackupSets,
-                lblTarget, lblTargetDir, txtTargetFolder, btnBrowseTarget,
-                chkSelectiveFolder, lblSelectedSubFoldersCount, btnBrowseSubFolder, btnRemoveSubFolder, btnClearSubFolder, lvSelectiveFolders,
-                chkOverwrite, lblPassword, txtPassword,
+                cardSource,
+                cardSets,
+                cardConfig,
                 progressBar, lblStatus,
-                btnViewLogs, btnRestore, btnCancel
+                pnlFooter
             });
 
             foreach (var sourceField in new[] { txtSourceFolder, txtRemoteHost, txtRemoteUser, txtRemotePass,
@@ -683,7 +759,7 @@ namespace FtpSysPro.Manager.UI
                 ? (Strings.IsVi ? "Khôi phục mục đã chọn" : "Restore Selected Items")
                 : (Strings.IsVi ? "Khôi phục toàn bộ" : "Restore All Data");
             lvSelectiveFolders.Items.Clear();
-            lblSelectedSubFoldersCount.Location = new Point(chkSelectiveFolder.Right + 8, 388);
+            lblSelectedSubFoldersCount.Location = new Point(chkSelectiveFolder.Right + 10, chkSelectiveFolder.Top + 2);
 
             if (!chkSelectiveFolder.Checked)
             {
@@ -742,9 +818,9 @@ namespace FtpSysPro.Manager.UI
             if (_selectedRestoreItems.Count == 0)
             {
                 lblSelectedSubFoldersCount.Text = Strings.IsVi
-                    ? "(Chưa chọn - Bấm '📁 Chọn mục...' để chọn)"
-                    : "(None selected - Click '📁 Browse...')";
-                lblSelectedSubFoldersCount.ForeColor = Color.FromArgb(120, 120, 120);
+                    ? "(Chưa chọn - Bấm 'Chọn mục...' để chọn)"
+                    : "(None selected - Click 'Browse...')";
+                lblSelectedSubFoldersCount.ForeColor = UiTheme.TextMuted;
                 btnRemoveSubFolder.Enabled = false;
                 btnClearSubFolder.Enabled = false;
             }
@@ -1521,8 +1597,10 @@ namespace FtpSysPro.Manager.UI
             {
                 try { _scanCts?.Cancel(); _scanCts?.Dispose(); } catch { }
                 try { _restoreCts?.Cancel(); _restoreCts?.Dispose(); } catch { }
+                _lvMenu?.Dispose();
                 _uiFont?.Dispose();
                 _boldFont?.Dispose();
+                _smallFont?.Dispose();
                 _smallBoldFont?.Dispose();
             }
             base.Dispose(disposing);

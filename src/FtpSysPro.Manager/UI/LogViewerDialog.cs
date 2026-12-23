@@ -51,6 +51,13 @@ namespace FtpSysPro.Manager.UI
         private bool _isSearchPlaceholderActive = true;
         private int _loadGeneration;
 
+        private Font _uiFont;
+        private Font _smallFont;
+        private Font _smallBoldFont;
+        private Font _italicFont;
+        private Font _monoFont;
+        private Icon _appIcon;
+
         private class LogFileItem
         {
             public string FullPath { get; set; }
@@ -97,12 +104,25 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponents()
         {
+            _uiFont = new Font("Segoe UI", 9F);
+            _smallFont = new Font("Segoe UI", 8.5F);
+            _smallBoldFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            _italicFont = new Font("Segoe UI", 8.5F, FontStyle.Italic);
+            _monoFont = new Font("Consolas", 9.5F);
+
             Text = Strings.LogViewerTitle;
             Size = new Size(1180, 750);
             MinimumSize = new Size(920, 560);
             StartPosition = FormStartPosition.CenterParent;
-            Font = new Font("Segoe UI", 9F);
-            Icon = SystemIcons.Information;
+            Font = _uiFont;
+            BackColor = UiTheme.CanvasBack;
+            ForeColor = UiTheme.TextPrimary;
+            try
+            {
+                _appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (_appIcon != null) Icon = _appIcon;
+            }
+            catch { }
             MaximizeBox = true;
             MinimizeBox = true;
 
@@ -110,27 +130,34 @@ namespace FtpSysPro.Manager.UI
             var pnlTop = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 78,
-                BackColor = Color.FromArgb(242, 245, 249),
-                Padding = new Padding(10, 8, 10, 6)
+                Height = 86,
+                BackColor = UiTheme.HeaderBack,
+                Padding = new Padding(12, 10, 12, 8)
+            };
+            pnlTop.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, pnlTop.Height - 1, pnlTop.Width, pnlTop.Height - 1);
+                }
             };
 
             // Row 1: File selection, Job filter, Level filter, Search
             var lblFile = new Label
             {
                 Text = Strings.SelectLogFile,
-                Location = new Point(10, 11),
+                Location = new Point(12, 13),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(40, 50, 70)
+                Font = _smallBoldFont,
+                ForeColor = UiTheme.TextLabel
             };
 
             cboLogFiles = new ComboBox
             {
-                Location = new Point(90, 8),
-                Width = 320,
+                Location = new Point(92, 10),
+                Width = 318,
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = new Font("Segoe UI", 8.5F)
+                Font = _smallFont
             };
             cboLogFiles.SelectedIndexChanged += (s, e) =>
             {
@@ -146,18 +173,18 @@ namespace FtpSysPro.Manager.UI
             var lblJob = new Label
             {
                 Text = Strings.FilterJob,
-                Location = new Point(425, 11),
+                Location = new Point(424, 13),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(40, 50, 70)
+                Font = _smallBoldFont,
+                ForeColor = UiTheme.TextLabel
             };
 
             cboJobFilter = new ComboBox
             {
-                Location = new Point(530, 8),
+                Location = new Point(526, 10),
                 Width = 220,
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = new Font("Segoe UI", 8.5F)
+                Font = _smallFont
             };
             cboJobFilter.SelectedIndexChanged += (s, e) =>
             {
@@ -168,18 +195,18 @@ namespace FtpSysPro.Manager.UI
             var lblLvl = new Label
             {
                 Text = Strings.FilterLevel,
-                Location = new Point(765, 11),
+                Location = new Point(760, 13),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(40, 50, 70)
+                Font = _smallBoldFont,
+                ForeColor = UiTheme.TextLabel
             };
 
             cboLevel = new ComboBox
             {
-                Location = new Point(830, 8),
+                Location = new Point(826, 10),
                 Width = 140,
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = new Font("Segoe UI", 8.5F)
+                Font = _smallFont
             };
             cboLevel.Items.Add(Strings.AllLevels);
             if (Strings.IsVi)
@@ -207,11 +234,11 @@ namespace FtpSysPro.Manager.UI
 
             txtSearch = new TextBox
             {
-                Location = new Point(980, 8),
-                Width = 170,
+                Location = new Point(976, 10),
+                Width = 176,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                Font = new Font("Segoe UI", 8.5F),
-                ForeColor = Color.FromArgb(140, 149, 159),
+                Font = _smallFont,
+                ForeColor = UiTheme.TextMuted,
                 Text = Strings.SearchKeywords
             };
             txtSearch.GotFocus += (s, e) =>
@@ -220,7 +247,7 @@ namespace FtpSysPro.Manager.UI
                 {
                     _isSearchPlaceholderActive = false;
                     txtSearch.Text = "";
-                    txtSearch.ForeColor = Color.Black;
+                    txtSearch.ForeColor = UiTheme.TextPrimary;
                 }
             };
             txtSearch.LostFocus += (s, e) =>
@@ -229,7 +256,7 @@ namespace FtpSysPro.Manager.UI
                 {
                     _isSearchPlaceholderActive = true;
                     txtSearch.Text = Strings.SearchKeywords;
-                    txtSearch.ForeColor = Color.Gray;
+                    txtSearch.ForeColor = UiTheme.TextMuted;
                 }
             };
             txtSearch.TextChanged += (s, e) =>
@@ -253,10 +280,10 @@ namespace FtpSysPro.Manager.UI
             btnRefresh = new Button
             {
                 Text = "↻ " + Strings.Refresh,
-                Location = new Point(10, 42),
-                Size = new Size(90, 28),
-                FlatStyle = FlatStyle.System
+                Location = new Point(12, 46),
+                Size = new Size(96, 28)
             };
+            UiTheme.StyleAccentOutlineButton(btnRefresh, _smallFont);
             btnRefresh.Click += async (s, e) =>
             {
                 PopulateLogFileList();
@@ -267,28 +294,28 @@ namespace FtpSysPro.Manager.UI
             btnOpenInNotepad = new Button
             {
                 Text = Strings.OpenInNotepad,
-                Location = new Point(108, 42),
-                Size = new Size(140, 28),
-                FlatStyle = FlatStyle.System
+                Location = new Point(116, 46),
+                Size = new Size(138, 28)
             };
+            UiTheme.StyleSecondaryButton(btnOpenInNotepad, _smallFont);
             btnOpenInNotepad.Click += (s, e) => OpenActiveLogInNotepad();
 
             btnOpenFolder = new Button
             {
                 Text = Strings.OpenLogFolder,
-                Location = new Point(256, 42),
-                Size = new Size(150, 28),
-                FlatStyle = FlatStyle.System
+                Location = new Point(262, 46),
+                Size = new Size(146, 28)
             };
+            UiTheme.StyleSecondaryButton(btnOpenFolder, _smallFont);
             btnOpenFolder.Click += (s, e) => OpenLogDirectoryInExplorer();
 
             btnClear = new Button
             {
                 Text = Strings.ClearScreen,
-                Location = new Point(414, 42),
-                Size = new Size(100, 28),
-                FlatStyle = FlatStyle.System
+                Location = new Point(416, 46),
+                Size = new Size(106, 28)
             };
+            UiTheme.StyleSecondaryButton(btnClear, _smallFont);
             btnClear.Click += (s, e) =>
             {
                 txtLog.Clear();
@@ -299,28 +326,31 @@ namespace FtpSysPro.Manager.UI
             chkAutoRefresh = new CheckBox
             {
                 Text = Strings.AutoRefresh,
-                Location = new Point(530, 47),
+                Location = new Point(538, 51),
                 AutoSize = true,
                 Checked = true,
-                Font = new Font("Segoe UI", 8.5F)
+                Font = _smallFont,
+                ForeColor = UiTheme.TextPrimary
             };
 
             chkAutoScroll = new CheckBox
             {
                 Text = Strings.AutoScroll,
-                Location = new Point(680, 47),
+                Location = new Point(682, 51),
                 AutoSize = true,
                 Checked = true,
-                Font = new Font("Segoe UI", 8.5F)
+                Font = _smallFont,
+                ForeColor = UiTheme.TextPrimary
             };
 
             chkWordWrap = new CheckBox
             {
                 Text = Strings.IsVi ? "Xuống dòng" : "Word wrap",
-                Location = new Point(780, 47),
+                Location = new Point(782, 51),
                 AutoSize = true,
                 Checked = true,
-                Font = new Font("Segoe UI", 8.5F)
+                Font = _smallFont,
+                ForeColor = UiTheme.TextPrimary
             };
             chkWordWrap.CheckedChanged += (s, e) =>
             {
@@ -331,10 +361,10 @@ namespace FtpSysPro.Manager.UI
             lblMatchCount = new Label
             {
                 Text = Strings.IsVi ? "0 dòng nhật ký" : "0 log entries",
-                Location = new Point(885, 48),
+                Location = new Point(888, 52),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Italic),
-                ForeColor = Color.FromArgb(70, 80, 100)
+                Font = _italicFont,
+                ForeColor = UiTheme.TextMuted
             };
 
             pnlTop.Controls.AddRange(new Control[] {
@@ -346,24 +376,37 @@ namespace FtpSysPro.Manager.UI
                 chkAutoRefresh, chkAutoScroll, chkWordWrap, lblMatchCount
             });
 
-            // Center: RichTextBox for high performance log rendering (Light Theme with WordWrap)
+            // Center: RichTextBox inside crisp card on canvas
+            var pnlBody = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = UiTheme.CanvasBack,
+                Padding = new Padding(12, 10, 12, 10)
+            };
+            var cardLog = UiTheme.CreateDockedCard();
+            cardLog.Padding = new Padding(8, 6, 8, 6);
+
             txtLog = new RichTextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(36, 41, 47),
-                Font = new Font("Consolas", 9.5F),
+                BackColor = UiTheme.CardBack,
+                ForeColor = UiTheme.TextPrimary,
+                Font = _monoFont,
                 ReadOnly = true,
                 WordWrap = true,
                 ScrollBars = RichTextBoxScrollBars.Vertical,
                 BorderStyle = BorderStyle.None
             };
+            cardLog.Controls.Add(txtLog);
+            pnlBody.Controls.Add(cardLog);
 
             // Bottom Status Strip
             statusStrip = new StatusStrip
             {
-                BackColor = Color.FromArgb(246, 248, 250),
-                ForeColor = Color.FromArgb(87, 96, 106)
+                BackColor = UiTheme.HeaderBack,
+                ForeColor = UiTheme.TextMuted,
+                Font = _smallFont,
+                Renderer = new ModernToolStripRenderer(drawTopBorder: true)
             };
             lblStatusFile = new ToolStripStatusLabel { Text = Strings.IsVi ? "Tệp nhật ký: (Chưa chọn)" : "Log file: (None selected)", Width = 380, TextAlign = ContentAlignment.MiddleLeft };
             lblStatusLines = new ToolStripStatusLabel { Text = Strings.IsVi ? "Hiển thị: 0 dòng" : "Lines: 0", Width = 150 };
@@ -374,7 +417,7 @@ namespace FtpSysPro.Manager.UI
                 lblStatusFile, lblStatusLines, lblStatusSize, lblStatusUpdated
             });
 
-            Controls.Add(txtLog);
+            Controls.Add(pnlBody);
             Controls.Add(pnlTop);
             Controls.Add(statusStrip);
 
@@ -412,6 +455,12 @@ namespace FtpSysPro.Manager.UI
                     _searchTimer?.Dispose();
                     timerAutoRefresh?.Stop();
                     timerAutoRefresh?.Dispose();
+                    _appIcon?.Dispose();
+                    _uiFont?.Dispose();
+                    _smallFont?.Dispose();
+                    _smallBoldFont?.Dispose();
+                    _italicFont?.Dispose();
+                    _monoFont?.Dispose();
                 }
                 catch { }
             }

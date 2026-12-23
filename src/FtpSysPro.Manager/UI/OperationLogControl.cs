@@ -323,13 +323,13 @@ namespace FtpSysPro.Manager.UI
             pnlTop = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 64,
-                BackColor = Color.FromArgb(248, 250, 252),
-                Padding = new Padding(8, 6, 8, 4)
+                Height = 66,
+                BackColor = Color.FromArgb(250, 251, 253),
+                Padding = new Padding(10, 7, 10, 5)
             };
             pnlTop.Paint += (s, e) =>
             {
-                using (var pen = new Pen(Color.FromArgb(226, 232, 240), 1))
+                using (var pen = new Pen(UiTheme.DividerColor, 1))
                 {
                     e.Graphics.DrawLine(pen, 0, pnlTop.Height - 1, pnlTop.Width, pnlTop.Height - 1);
                 }
@@ -353,14 +353,15 @@ namespace FtpSysPro.Manager.UI
 
             lblJobTitle = new Label
             {
-                Text = Strings.IsVi ? "📌 Chưa chọn Job" : "📌 No job selected",
+                Text = Strings.IsVi ? "Chưa chọn Job" : "No job selected",
                 Font = _smallBoldFont,
-                ForeColor = Color.FromArgb(100, 116, 139),
+                ForeColor = UiTheme.TextMuted,
                 BackColor = Color.FromArgb(241, 245, 249),
                 AutoSize = true,
                 Anchor = AnchorStyles.Left,
-                Padding = new Padding(6, 3, 6, 3),
-                Margin = new Padding(0, 0, 6, 0)
+                Padding = new Padding(8, 3, 8, 3),
+                Margin = new Padding(0, 0, 8, 0),
+                UseMnemonic = false
             };
 
             lblLvl = new Label
@@ -368,7 +369,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.FilterLevel,
                 AutoSize = true,
                 Font = _smallBoldFont,
-                ForeColor = Color.FromArgb(100, 116, 139),
+                ForeColor = UiTheme.TextLabel,
                 Anchor = AnchorStyles.Left,
                 Margin = new Padding(0, 0, 4, 0)
             };
@@ -393,8 +394,8 @@ namespace FtpSysPro.Manager.UI
             {
                 Dock = DockStyle.Fill,
                 Font = _smallFont,
-                ForeColor = Color.FromArgb(148, 163, 184),
-                Text = "🔍 " + Strings.SearchKeywords,
+                ForeColor = UiTheme.TextMuted,
+                Text = Strings.SearchKeywords,
                 Margin = new Padding(0, 0, 6, 0),
                 BorderStyle = BorderStyle.FixedSingle
             };
@@ -409,7 +410,7 @@ namespace FtpSysPro.Manager.UI
                     {
                         _isSearchPlaceholderActive = false;
                         txtSearch.Text = "";
-                        txtSearch.ForeColor = Color.FromArgb(30, 41, 59);
+                        txtSearch.ForeColor = UiTheme.TextPrimary;
                     }
                     finally { _suppressUiEvents = false; }
                 }
@@ -422,8 +423,8 @@ namespace FtpSysPro.Manager.UI
                     try
                     {
                         _isSearchPlaceholderActive = true;
-                        txtSearch.Text = "🔍 " + Strings.SearchKeywords;
-                        txtSearch.ForeColor = Color.FromArgb(148, 163, 184);
+                        txtSearch.Text = Strings.SearchKeywords;
+                        txtSearch.ForeColor = UiTheme.TextMuted;
                     }
                     finally { _suppressUiEvents = false; }
                 }
@@ -463,7 +464,7 @@ namespace FtpSysPro.Manager.UI
                 Padding = new Padding(0)
             };
 
-            btnRefresh = CreateModernButton("↻ " + (Strings.IsVi ? "Làm mới" : "Refresh"), 78, async (s, e) =>
+            btnRefresh = CreateModernButton("↻ " + (Strings.IsVi ? "Làm mới" : "Refresh"), 82, async (s, e) =>
             {
                 if (!_isCustomFileMode && _currentJob != null)
                 {
@@ -474,11 +475,11 @@ namespace FtpSysPro.Manager.UI
                 await LoadCurrentLogAsync(appendOnly: false);
             });
 
-            btnOpenInNotepad = CreateModernButton("📝 Notepad", 82, (s, e) => OpenActiveLogInNotepad());
+            btnOpenInNotepad = CreateModernButton("Notepad", 74, (s, e) => OpenActiveLogInNotepad());
 
-            btnOpenFolder = CreateModernButton("📁 " + (Strings.IsVi ? "Thư mục" : "Folder"), 78, (s, e) => OpenLogDirectoryInExplorer());
+            btnOpenFolder = CreateModernButton(Strings.IsVi ? "Thư mục" : "Folder", 74, (s, e) => OpenLogDirectoryInExplorer());
 
-            btnClear = CreateModernButton("🗑 " + Strings.ClearScreen, 95, (s, e) =>
+            btnClear = CreateModernButton(Strings.ClearScreen, 92, (s, e) =>
             {
                 txtLog.Clear();
                 _displayedLineCount = 0;
@@ -486,14 +487,14 @@ namespace FtpSysPro.Manager.UI
                 lblMatchCount.Text = Strings.IsVi ? "0 dòng" : "0 entries";
             });
 
-            chkWordWrap = CreateModernCheckBox("↵ " + (Strings.IsVi ? "Xuống dòng" : "Word wrap"), true, (s, e) =>
+            chkWordWrap = CreateModernCheckBox(Strings.IsVi ? "Xuống dòng" : "Word wrap", true, (s, e) =>
             {
                 txtLog.WordWrap = chkWordWrap.Checked;
                 txtLog.ScrollBars = chkWordWrap.Checked ? RichTextBoxScrollBars.Vertical : RichTextBoxScrollBars.Both;
             });
 
-            chkAutoScroll = CreateModernCheckBox("↓ " + (Strings.IsVi ? "Cuộn" : "Scroll"), true);
-            chkAutoRefresh = CreateModernCheckBox("⚡ " + (Strings.IsVi ? "Tự làm mới (3s)" : "Auto (3s)"), true);
+            chkAutoScroll = CreateModernCheckBox(Strings.IsVi ? "Tự cuộn" : "Auto-scroll", true);
+            chkAutoRefresh = CreateModernCheckBox(Strings.IsVi ? "Tự làm mới (3s)" : "Auto (3s)", true);
 
             flowRow2.Controls.AddRange(new Control[] {
                 btnRefresh, btnOpenInNotepad, btnOpenFolder, btnClear,
@@ -518,10 +519,11 @@ namespace FtpSysPro.Manager.UI
 
             statusStrip = new StatusStrip
             {
-                BackColor = Color.FromArgb(248, 250, 252),
-                ForeColor = Color.FromArgb(100, 116, 139),
+                BackColor = UiTheme.HeaderBack,
+                ForeColor = UiTheme.TextMuted,
                 Font = _smallFont,
-                SizingGrip = false
+                SizingGrip = false,
+                Renderer = new ModernToolStripRenderer(drawTopBorder: true)
             };
             lblStatusFile = new ToolStripStatusLabel { Text = Strings.IsVi ? "Tệp: (Chưa chọn Job)" : "File: (No job selected)", Spring = true, TextAlign = ContentAlignment.MiddleLeft };
             lblStatusLines = new ToolStripStatusLabel { Text = Strings.IsVi ? "0 dòng" : "0 lines", AutoSize = true };
@@ -717,20 +719,20 @@ namespace FtpSysPro.Manager.UI
         {
             if (_isCustomFileMode)
             {
-                lblJobTitle.Text = "🔄 " + (_customTitle ?? Strings.TabRestoreLog);
-                lblJobTitle.ForeColor = Color.FromArgb(9, 105, 218);
-                lblJobTitle.BackColor = Color.FromArgb(221, 244, 255);
+                lblJobTitle.Text = _customTitle ?? Strings.TabRestoreLog;
+                lblJobTitle.ForeColor = UiTheme.AccentBlue;
+                lblJobTitle.BackColor = UiTheme.AccentBlueSoft;
             }
             else if (_currentJob != null)
             {
-                lblJobTitle.Text = $"📌 {_currentJob.Name}";
-                lblJobTitle.ForeColor = Color.FromArgb(9, 105, 218);
-                lblJobTitle.BackColor = Color.FromArgb(221, 244, 255);
+                lblJobTitle.Text = _currentJob.Name;
+                lblJobTitle.ForeColor = UiTheme.AccentBlue;
+                lblJobTitle.BackColor = UiTheme.AccentBlueSoft;
             }
             else
             {
-                lblJobTitle.Text = Strings.IsVi ? "📌 Chưa chọn Job" : "📌 No job selected";
-                lblJobTitle.ForeColor = Color.FromArgb(100, 116, 139);
+                lblJobTitle.Text = Strings.IsVi ? "Chưa chọn Job" : "No job selected";
+                lblJobTitle.ForeColor = UiTheme.TextMuted;
                 lblJobTitle.BackColor = Color.FromArgb(241, 245, 249);
             }
         }
@@ -1055,19 +1057,19 @@ namespace FtpSysPro.Manager.UI
                 _suppressUiEvents = true;
                 try
                 {
-                    txtSearch.Text = "🔍 " + Strings.SearchKeywords;
-                    txtSearch.ForeColor = Color.FromArgb(148, 163, 184);
+                    txtSearch.Text = Strings.SearchKeywords;
+                    txtSearch.ForeColor = UiTheme.TextMuted;
                 }
                 finally { _suppressUiEvents = false; }
             }
 
             btnRefresh.Text = "↻ " + (Strings.IsVi ? "Làm mới" : "Refresh");
-            btnOpenInNotepad.Text = "📝 Notepad";
-            btnOpenFolder.Text = "📁 " + (Strings.IsVi ? "Thư mục" : "Folder");
-            btnClear.Text = "🗑 " + Strings.ClearScreen;
-            chkWordWrap.Text = "↵ " + (Strings.IsVi ? "Xuống dòng" : "Word wrap");
-            chkAutoScroll.Text = "↓ " + (Strings.IsVi ? "Cuộn" : "Scroll");
-            chkAutoRefresh.Text = "⚡ " + (Strings.IsVi ? "Tự làm mới (3s)" : "Auto (3s)");
+            btnOpenInNotepad.Text = "Notepad";
+            btnOpenFolder.Text = Strings.IsVi ? "Thư mục" : "Folder";
+            btnClear.Text = Strings.ClearScreen;
+            chkWordWrap.Text = Strings.IsVi ? "Xuống dòng" : "Word wrap";
+            chkAutoScroll.Text = Strings.IsVi ? "Tự cuộn" : "Auto-scroll";
+            chkAutoRefresh.Text = Strings.IsVi ? "Tự làm mới (3s)" : "Auto (3s)";
 
             UpdateTopPanelLayout();
 

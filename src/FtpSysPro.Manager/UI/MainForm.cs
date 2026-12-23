@@ -248,7 +248,13 @@ namespace FtpSysPro.Manager.UI
                 HeaderText = Strings.ColJobName,
                 DataPropertyName = "Name",
                 AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                MinimumWidth = 140
+                MinimumWidth = 140,
+                DefaultCellStyle = new DataGridViewCellStyle
+                {
+                    Font = _boldFont,
+                    ForeColor = UiTheme.TextPrimary,
+                    SelectionForeColor = Color.FromArgb(12, 52, 98)
+                }
             });
             gridJobs.Columns.Add(new DataGridViewTextBoxColumn
             {
@@ -256,7 +262,12 @@ namespace FtpSysPro.Manager.UI
                 HeaderText = Strings.ColSize,
                 DataPropertyName = "SizeDisplay",
                 Width = 105,
-                DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleRight }
+                DefaultCellStyle = new DataGridViewCellStyle
+                {
+                    Alignment = DataGridViewContentAlignment.MiddleRight,
+                    ForeColor = UiTheme.TextMuted,
+                    SelectionForeColor = Color.FromArgb(15, 58, 102)
+                }
             });
             gridJobs.Columns["colSize"].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
 

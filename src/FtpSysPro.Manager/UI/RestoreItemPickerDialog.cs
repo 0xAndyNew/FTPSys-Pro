@@ -91,22 +91,24 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponents()
         {
-            _uiFont = new Font("Segoe UI", 9F);
-            _headerFont = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-            _subFont = new Font("Segoe UI", 8.25F);
+            _uiFont = new Font("Segoe UI", 9.5F);
+            _headerFont = new Font("Segoe UI", 10F, FontStyle.Bold);
+            _subFont = new Font("Segoe UI", 8.5F);
             _boldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
             _okFont = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-            _treeFont = new Font("Segoe UI", 9.25F);
+            _treeFont = new Font("Segoe UI", 9.5F);
 
             Text = Strings.IsVi ? "Chọn tệp và thư mục cần khôi phục" : "Select Files and Folders to Restore";
-            ClientSize = new Size(720, 570);
-            MinimumSize = new Size(545, 420);
+            ClientSize = new Size(740, 590);
+            MinimumSize = new Size(560, 440);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = false;
             MinimizeBox = false;
+            ShowIcon = false;
             Font = _uiFont;
-            BackColor = Color.FromArgb(248, 250, 252);
+            BackColor = UiTheme.CanvasBack;
+            ForeColor = UiTheme.TextPrimary;
 
             _searchDebounceTimer = new Timer { Interval = 250 };
             _searchDebounceTimer.Tick += (s, e) =>
@@ -119,36 +121,45 @@ namespace FtpSysPro.Manager.UI
             var pnlTop = new Panel
             {
                 Dock = DockStyle.Top,
-                Size = new Size(ClientSize.Width, 85),
-                Padding = new Padding(15, 12, 15, 8),
-                BackColor = Color.White
+                Size = new Size(ClientSize.Width, 94),
+                Padding = new Padding(16, 12, 16, 10),
+                BackColor = UiTheme.HeaderBack
+            };
+            pnlTop.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, pnlTop.Height - 1, pnlTop.Width, pnlTop.Height - 1);
+                }
             };
 
             var lblHeader = new Label
             {
                 Text = Strings.IsVi ? "Tích chọn tệp hoặc thư mục cần khôi phục" : "Check the files or folders to restore",
                 Font = _headerFont,
-                ForeColor = Color.FromArgb(15, 23, 42),
-                Location = new Point(15, 10),
-                AutoSize = true
+                ForeColor = UiTheme.TextPrimary,
+                Location = new Point(16, 10),
+                AutoSize = true,
+                UseMnemonic = false
             };
 
             var lblSetInfo = new Label
             {
                 Text = (Strings.IsVi ? "Bản sao lưu: " : "Backup Set: ") + _backupSetId,
                 Font = _subFont,
-                ForeColor = Color.FromArgb(100, 116, 139),
-                Location = new Point(15, 33),
-                AutoSize = true
+                ForeColor = UiTheme.TextMuted,
+                Location = new Point(16, 33),
+                AutoSize = true,
+                UseMnemonic = false
             };
 
-            string searchPlaceholder = Strings.IsVi ? "🔍 Tìm tệp hoặc thư mục..." : "🔍 Search files or folders...";
+            string searchPlaceholder = Strings.IsVi ? "Tìm tệp hoặc thư mục..." : "Search files or folders...";
             txtSearch = new TextBox
             {
-                Location = new Point(15, 54),
-                Width = pnlTop.ClientSize.Width - 30,
+                Location = new Point(16, 56),
+                Width = pnlTop.ClientSize.Width - 32,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                ForeColor = Color.Gray,
+                ForeColor = UiTheme.TextMuted,
                 Text = searchPlaceholder
             };
             txtSearch.GotFocus += (s, e) =>
@@ -157,7 +168,7 @@ namespace FtpSysPro.Manager.UI
                 {
                     _isPlaceholderActive = false;
                     txtSearch.Text = "";
-                    txtSearch.ForeColor = Color.Black;
+                    txtSearch.ForeColor = UiTheme.TextPrimary;
                 }
             };
             txtSearch.LostFocus += (s, e) =>
@@ -166,7 +177,7 @@ namespace FtpSysPro.Manager.UI
                 {
                     _isPlaceholderActive = true;
                     txtSearch.Text = searchPlaceholder;
-                    txtSearch.ForeColor = Color.Gray;
+                    txtSearch.ForeColor = UiTheme.TextMuted;
                 }
             };
             txtSearch.TextChanged += (s, e) =>
@@ -184,50 +195,53 @@ namespace FtpSysPro.Manager.UI
             var pnlBottom = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 85,
-                Padding = new Padding(15, 8, 15, 12),
-                BackColor = Color.White
+                Height = 88,
+                Padding = new Padding(16, 10, 16, 12),
+                BackColor = UiTheme.HeaderBack
+            };
+            pnlBottom.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, pnlBottom.Width, 0);
+                }
             };
 
             lblSelected = new Label
             {
-                Text = Strings.IsVi ? "Đang chọn: 📦 (Toàn bộ dữ liệu / Thư mục gốc)" : "Selected: 📦 (All data / Root)",
+                Text = Strings.IsVi ? "Đang chọn: (Toàn bộ dữ liệu / Thư mục gốc)" : "Selected: (All data / Root)",
                 Font = _boldFont,
-                ForeColor = Color.FromArgb(30, 41, 59),
-                Location = new Point(15, 10),
+                ForeColor = UiTheme.TextPrimary,
+                Location = new Point(16, 10),
                 Height = 22,
-                AutoEllipsis = true
+                AutoEllipsis = true,
+                UseMnemonic = false
             };
 
             btnSelectAll = new Button
             {
                 Text = Strings.SelectAllFolders,
-                Size = new Size(115, 34),
-                FlatStyle = FlatStyle.System,
-                Cursor = Cursors.Hand
+                Size = new Size(118, 34),
+                UseMnemonic = false
             };
+            UiTheme.StyleSecondaryButton(btnSelectAll, _uiFont);
             btnSelectAll.Click += (s, e) => SetItemChecked(null, true);
 
             btnClearAll = new Button
             {
                 Text = Strings.ClearAllSelection,
-                Size = new Size(130, 34),
-                FlatStyle = FlatStyle.System,
-                Cursor = Cursors.Hand
+                Size = new Size(132, 34),
+                UseMnemonic = false
             };
+            UiTheme.StyleSecondaryButton(btnClearAll, _uiFont);
             btnClearAll.Click += (s, e) => SetItemChecked(null, false);
 
             btnOk = new Button
             {
-                Text = "✓ OK",
-                Size = new Size(100, 34),
-                BackColor = Color.FromArgb(0, 120, 215),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = _okFont,
-                Cursor = Cursors.Hand
+                Text = "OK",
+                Size = new Size(104, 34)
             };
-            btnOk.FlatAppearance.BorderSize = 0;
+            UiTheme.StylePrimaryButton(btnOk, _okFont);
             btnOk.Click += (s, e) =>
             {
                 if (_selected.Count == 0 && !_selectAllRoot)
@@ -255,21 +269,20 @@ namespace FtpSysPro.Manager.UI
             {
                 Text = Strings.IsVi ? "Hủy" : "Cancel",
                 DialogResult = DialogResult.Cancel,
-                Size = new Size(90, 34),
-                FlatStyle = FlatStyle.System,
-                Cursor = Cursors.Hand
+                Size = new Size(94, 34)
             };
+            UiTheme.StyleSecondaryButton(btnCancel, _uiFont);
 
             void RepositionBottomControls()
             {
                 int w = pnlBottom.ClientSize.Width;
                 if (w <= 0) return;
-                lblSelected.Width = Math.Max(100, w - 30);
-                int rightPad = 15;
-                btnCancel.Location = new Point(w - btnCancel.Width - rightPad, 38);
-                btnOk.Location = new Point(btnCancel.Left - btnOk.Width - 10, 38);
-                btnSelectAll.Location = new Point(15, 38);
-                btnClearAll.Location = new Point(btnSelectAll.Right + 8, 38);
+                lblSelected.Width = Math.Max(100, w - 32);
+                int rightPad = 16;
+                btnCancel.Location = new Point(w - btnCancel.Width - rightPad, 40);
+                btnOk.Location = new Point(btnCancel.Left - btnOk.Width - 10, 40);
+                btnSelectAll.Location = new Point(16, 40);
+                btnClearAll.Location = new Point(btnSelectAll.Right + 8, 40);
             }
 
             pnlBottom.Resize += (s, e) => RepositionBottomControls();
@@ -289,17 +302,22 @@ namespace FtpSysPro.Manager.UI
             AcceptButton = btnOk;
             CancelButton = btnCancel;
 
-            // Center TreeView
+            // Center TreeView wrapped in a crisp white card
             var pnlCenter = new Panel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(15, 10, 15, 10)
+                Padding = new Padding(14, 12, 14, 12),
+                BackColor = UiTheme.CanvasBack
             };
+            var cardTree = UiTheme.CreateDockedCard();
+            cardTree.Padding = new Padding(8, 6, 8, 6);
 
             treeFolders = new TreeView
             {
                 Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.FixedSingle,
+                BorderStyle = BorderStyle.None,
+                BackColor = UiTheme.CardBack,
+                ForeColor = UiTheme.TextPrimary,
                 Font = _treeFont,
                 CheckBoxes = true,
                 FullRowSelect = true,
@@ -321,9 +339,13 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            _treeMenu = new ContextMenuStrip();
-            var mnuCheck = new ToolStripMenuItem(Strings.IsVi ? "☑ Chọn mục này" : "☑ Select this item");
-            var mnuUncheck = new ToolStripMenuItem(Strings.IsVi ? "☐ Bỏ chọn mục này" : "☐ Deselect this item");
+            _treeMenu = new ContextMenuStrip
+            {
+                Font = _uiFont,
+                Renderer = new ModernToolStripRenderer()
+            };
+            var mnuCheck = new ToolStripMenuItem(Strings.IsVi ? "Chọn mục này" : "Select this item");
+            var mnuUncheck = new ToolStripMenuItem(Strings.IsVi ? "Bỏ chọn mục này" : "Deselect this item");
             mnuCheck.Click += (s, e) =>
             {
                 if (treeFolders.SelectedNode != null) SetItemChecked((CatalogNode)treeFolders.SelectedNode.Tag, true);
@@ -342,7 +364,8 @@ namespace FtpSysPro.Manager.UI
                 }
             };
 
-            pnlCenter.Controls.Add(treeFolders);
+            cardTree.Controls.Add(treeFolders);
+            pnlCenter.Controls.Add(cardTree);
 
             Controls.Add(pnlCenter);
             Controls.Add(pnlTop);
@@ -415,7 +438,7 @@ namespace FtpSysPro.Manager.UI
             try
             {
                 treeFolders.Nodes.Clear();
-                var root = new TreeNode($"📦 {Strings.RootFolderAllData}  [{_total.GetSizeDisplay(Strings.IsVi)}]");
+                var root = new TreeNode($"{Strings.RootFolderAllData}  [{_total.GetSizeDisplay(Strings.IsVi)}]");
                 treeFolders.Nodes.Add(root);
                 foreach (var group in _backupGroups)
                 {
@@ -440,9 +463,9 @@ namespace FtpSysPro.Manager.UI
                 if (item.IsFile && item.Path.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
                     return null;
                 bool isBackup = item.Path.Length == 0;
-                string icon = isBackup ? "📦" : item.IsFile ? "📄" : "📁";
+                string displayName = isBackup ? item.Name : item.IsFile ? item.Name : item.Name + "/";
                 string size = item.IsFile ? item.Stats.FormatBytes() : item.Stats.GetSizeDisplay(Strings.IsVi);
-                var node = new TreeNode($"{icon} {item.Name}  [{size}]")
+                var node = new TreeNode($"{displayName}  [{size}]")
                 {
                     Tag = item,
                     ToolTipText = isBackup ? item.BackupSetId : item.Path

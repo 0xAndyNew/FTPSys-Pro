@@ -27,16 +27,17 @@ namespace FtpSysPro.Manager.UI
 
         private void InitializeComponent()
         {
-            _uiFont = new Font("Segoe UI", 9F);
+            _uiFont = new Font("Segoe UI", 9.5F);
             _headerFont = new Font("Segoe UI", 12F, FontStyle.Bold);
             _subFont = new Font("Segoe UI", 9F, FontStyle.Bold);
             _monoFont = new Font("Consolas", 9.5F);
 
             Text = Strings.HistoryDetailTitle + " - " + (_record.JobName ?? _record.JobId ?? "");
-            Size = new Size(680, 520);
-            MinimumSize = new Size(540, 400);
+            Size = new Size(720, 560);
+            MinimumSize = new Size(560, 420);
             StartPosition = FormStartPosition.CenterParent;
-            BackColor = Color.FromArgb(248, 250, 252);
+            BackColor = UiTheme.CanvasBack;
+            ForeColor = UiTheme.TextPrimary;
             Font = _uiFont;
             ShowIcon = false;
             ShowInTaskbar = false;
@@ -44,18 +45,26 @@ namespace FtpSysPro.Manager.UI
             var pnlTop = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 60,
-                BackColor = Color.FromArgb(242, 246, 251),
-                Padding = new Padding(16, 10, 16, 10)
+                Height = 68,
+                BackColor = UiTheme.HeaderBack,
+                Padding = new Padding(18, 12, 18, 10)
+            };
+            pnlTop.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, pnlTop.Height - 1, pnlTop.Width, pnlTop.Height - 1);
+                }
             };
 
             var lblHeader = new Label
             {
-                Text = "⏰ " + (_record.JobName ?? Strings.DefaultNewJobName(1)) + " (" + (_record.BackupType == BackupType.Full ? Strings.ModeFull : Strings.ModeIncremental) + ")",
+                Text = (_record.JobName ?? Strings.DefaultNewJobName(1)) + " (" + (_record.BackupType == BackupType.Full ? Strings.ModeFull : Strings.ModeIncremental) + ")",
                 Font = _headerFont,
-                ForeColor = Color.FromArgb(12, 35, 75),
+                ForeColor = UiTheme.TextPrimary,
                 Dock = DockStyle.Top,
-                AutoSize = true
+                AutoSize = true,
+                UseMnemonic = false
             };
 
             string statusText = _record.Status == JobExecutionStatus.Success ? Strings.StatusSuccess
@@ -64,10 +73,10 @@ namespace FtpSysPro.Manager.UI
                 : _record.Status == JobExecutionStatus.Cancelled ? Strings.StatusCancelled
                 : _record.Status.ToString();
 
-            Color statusColor = _record.Status == JobExecutionStatus.Success ? Color.FromArgb(30, 120, 50)
+            Color statusColor = _record.Status == JobExecutionStatus.Success ? UiTheme.SuccessGreen
                 : _record.Status == JobExecutionStatus.Warning ? Color.FromArgb(190, 120, 20)
-                : _record.Status == JobExecutionStatus.Cancelled ? Color.FromArgb(100, 108, 120)
-                : Color.FromArgb(190, 30, 30);
+                : _record.Status == JobExecutionStatus.Cancelled ? UiTheme.TextMuted
+                : Color.FromArgb(190, 38, 38);
 
             string startStr = FormatLocalTimestamp(_record.StartTimeUtc);
             string endStr = FormatLocalTimestamp(_record.EndTimeUtc);
@@ -78,18 +87,28 @@ namespace FtpSysPro.Manager.UI
                 Font = _subFont,
                 ForeColor = statusColor,
                 Dock = DockStyle.Bottom,
-                AutoSize = true
+                AutoSize = true,
+                UseMnemonic = false
             };
 
             pnlTop.Controls.Add(lblSub);
             pnlTop.Controls.Add(lblHeader);
 
+            var pnlBody = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = UiTheme.CanvasBack,
+                Padding = new Padding(14, 12, 14, 12)
+            };
+            var cardContent = UiTheme.CreateDockedCard();
+            cardContent.Padding = new Padding(10, 8, 10, 8);
+
             var txtContent = new RichTextBox
             {
                 Dock = DockStyle.Fill,
                 ReadOnly = true,
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(36, 41, 47),
+                BackColor = UiTheme.CardBack,
+                ForeColor = UiTheme.TextPrimary,
                 Font = _monoFont,
                 BorderStyle = BorderStyle.None
             };
@@ -124,7 +143,7 @@ namespace FtpSysPro.Manager.UI
                 int shown = Math.Min(_record.Warnings.Count, MaxRenderedMessages);
                 for (int i = 0; i < shown; i++)
                 {
-                    sb.AppendLine($"  ⚠️  {_record.Warnings[i]}");
+                    sb.AppendLine($"  [WARN] {_record.Warnings[i]}");
                 }
                 if (_record.Warnings.Count > shown)
                 {
@@ -141,7 +160,7 @@ namespace FtpSysPro.Manager.UI
                 int shown = Math.Min(_record.Errors.Count, MaxRenderedMessages);
                 for (int i = 0; i < shown; i++)
                 {
-                    sb.AppendLine($"  ❌  {_record.Errors[i]}");
+                    sb.AppendLine($"  [ERR]  {_record.Errors[i]}");
                 }
                 if (_record.Errors.Count > shown)
                 {
@@ -151,23 +170,31 @@ namespace FtpSysPro.Manager.UI
 
             sb.AppendLine("================================================================================");
             txtContent.Text = sb.ToString();
+            cardContent.Controls.Add(txtContent);
+            pnlBody.Controls.Add(cardContent);
 
             var pnlBottom = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 48,
-                BackColor = Color.FromArgb(242, 246, 251),
-                Padding = new Padding(12, 8, 12, 8)
+                Height = 56,
+                BackColor = UiTheme.HeaderBack,
+                Padding = new Padding(14, 11, 14, 11)
+            };
+            pnlBottom.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(UiTheme.CardBorder, 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, pnlBottom.Width, 0);
+                }
             };
 
             var btnCopy = new Button
             {
-                Text = "📋 " + Strings.CopyToClipboard,
-                Size = new Size(165, 30),
-                Location = new Point(12, 9),
-                BackColor = Color.White,
-                FlatStyle = FlatStyle.System
+                Text = Strings.CopyToClipboard,
+                Size = new Size(165, 34),
+                Location = new Point(14, 11)
             };
+            UiTheme.StyleSecondaryButton(btnCopy, _uiFont);
             btnCopy.Click += (s, e) =>
             {
                 try
@@ -185,11 +212,10 @@ namespace FtpSysPro.Manager.UI
             var btnViewLog = new Button
             {
                 Text = Strings.ViewLogForRun,
-                Size = new Size(165, 30),
-                Location = new Point(185, 9),
-                BackColor = Color.White,
-                FlatStyle = FlatStyle.System
+                Size = new Size(175, 34),
+                Location = new Point(187, 11)
             };
+            UiTheme.StyleAccentOutlineButton(btnViewLog, _uiFont);
             btnViewLog.Click += (s, e) =>
             {
                 OnViewLogRequested?.Invoke(_record.StartTimeUtc, _record.JobId);
@@ -199,12 +225,11 @@ namespace FtpSysPro.Manager.UI
             var btnClose = new Button
             {
                 Text = Strings.Close,
-                Size = new Size(95, 30),
+                Size = new Size(100, 34),
                 Dock = DockStyle.Right,
-                BackColor = Color.White,
-                FlatStyle = FlatStyle.System,
                 DialogResult = DialogResult.Cancel
             };
+            UiTheme.StyleSecondaryButton(btnClose, _uiFont);
 
             pnlBottom.Controls.Add(btnCopy);
             pnlBottom.Controls.Add(btnViewLog);
@@ -212,7 +237,7 @@ namespace FtpSysPro.Manager.UI
             AcceptButton = btnClose;
             CancelButton = btnClose;
 
-            Controls.Add(txtContent);
+            Controls.Add(pnlBody);
             Controls.Add(pnlBottom);
             Controls.Add(pnlTop);
         }
