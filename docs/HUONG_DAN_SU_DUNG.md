@@ -41,7 +41,7 @@ Chào mừng bạn đến với tài liệu hướng dẫn vận hành hệ th�
    - Giao diện đồ hoạ WinForms hiện đại chạy dưới khay hệ thống (System Tray).
    - Dùng để thiết lập cấu hình Job, giám sát tiến độ thực thi trực tiếp, tra cứu nhật ký và thực hiện quy trình phục hồi dữ liệu (Restore).
 
-Hai thành phần giao tiếp an toàn qua giao thức **Named Pipe IPC (`\\.\pipe\FtpSysPro.Service.Pipe`)** với danh sách kiểm soát truy cập (ACL) hạn chế nghiêm ngặt chỉ cấp phép cho nhóm `Administrators` và `SYSTEM` (chặn kết nối mạng từ xa và ẩn danh).
+Hai thành phần giao tiếp an toàn qua giao thức **Named Pipe IPC (`\\.\pipe\FtpSysPro.Service.Pipe`)** cho phép mọi user cục bộ trên máy quản trị ứng dụng, đồng thời chặn tuyệt đối kết nối mạng từ xa (`Network`) và ẩn danh (`Anonymous`).
 
 ---
 
@@ -49,13 +49,13 @@ Hai thành phần giao tiếp an toàn qua giao thức **Named Pipe IPC (`\\.\pi
 
 ### Cài đặt qua bộ cài đặt Setup (.exe)
 - **Yêu cầu hệ thống**: Windows 10 / Windows 11 / Windows Server 2012 R2 → 2025 (64-bit). **Không cần cài đặt sẵn .NET Framework hay .NET Runtime** vì bộ cài đã tích hợp sẵn `.NET 8 Self-Contained (win-x64)`.
-1. Tải bộ cài đặt mới nhất `FTPSys_Pro_Setup_v1.4.0.exe` từ thư mục `dist/` hoặc trang [Releases của GitHub](https://github.com/0xAndyNew/FTPSys-Pro/releases).
+1. Tải bộ cài đặt mới nhất `FTPSys_Pro_Setup_v1.4.1.exe` từ thư mục `dist/` hoặc trang [Releases của GitHub](https://github.com/0xAndyNew/FTPSys-Pro/releases).
 2. Nhấp chuột phải vào file cài đặt và chọn **Run as administrator**.
 3. Thực hiện theo hướng dẫn trên màn hình. Trình cài đặt sẽ tự động:
    - Cài đặt các tệp thực thi vào thư mục hệ thống `C:\Program Files\FTPSys Pro\`.
-   - Tạo thư mục dữ liệu bảo mật tại `C:\ProgramData\FtpSysPro\` (chỉ cấp quyền `SYSTEM` và `Administrators`).
-   - Đăng ký và kích hoạt Windows Service `FtpSysProService` ở chế độ tự động bật cùng Windows (`Automatic Startup`).
-   - Tạo biểu tượng lối tắt trên Desktop và Start Menu (Manager yêu cầu quyền Quản trị viên và hỗ trợ tự khởi động cùng Windows qua Task Scheduler trong mục Cài đặt).
+   - Tạo thư mục dữ liệu dùng chung tại `C:\ProgramData\FtpSysPro\` (cấp quyền `SYSTEM`, `Administrators` và `Users` cục bộ để mọi user trên máy đều sử dụng được).
+   - Đăng ký và kích hoạt Windows Service `FtpSysProService` ở chế độ tự động bật cùng Windows (`Automatic Startup`), đồng thời tạo Task Scheduler tự khởi động Manager cho **mọi user đăng nhập** (`BUILTIN\Users`, không bị gián đoạn khi xoá user cài đặt).
+   - Tạo biểu tượng lối tắt trên Public Desktop và All Users Start Menu để mọi user trên máy đều có thể mở trực tiếp mà không cần UAC.
 
 ### Khởi động ứng dụng quản trị
 - Nhấp đúp vào biểu tượng **FTPSys Pro** trên màn hình Desktop hoặc tìm trong menu Start.

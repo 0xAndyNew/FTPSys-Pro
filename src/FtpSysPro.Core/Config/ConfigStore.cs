@@ -86,7 +86,7 @@ namespace FtpSysPro.Core.Config
 
             try
             {
-                // Prefer Global\ so Service (Session 0) and Manager (Session 1+) coordinate cleanly.
+                // Prefer Global\ so Service (Session 0) and Manager (any local user session) coordinate cleanly.
                 var mutexSec = new MutexSecurity();
                 mutexSec.AddAccessRule(new MutexAccessRule(
                     new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
@@ -95,6 +95,10 @@ namespace FtpSysPro.Core.Config
                 mutexSec.AddAccessRule(new MutexAccessRule(
                     new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
                     MutexRights.FullControl,
+                    AccessControlType.Allow));
+                mutexSec.AddAccessRule(new MutexAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                    MutexRights.Modify | MutexRights.Synchronize,
                     AccessControlType.Allow));
 
                 try
@@ -221,6 +225,14 @@ namespace FtpSysPro.Core.Config
                     sec.AddAccessRule(new FileSystemAccessRule(
                         new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
                         FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                        PropagationFlags.None,
+                        AccessControlType.Allow));
+
+                    // Built-in Users: Modify so any local user session can open Manager, view logs/history, and manage jobs
+                    sec.AddAccessRule(new FileSystemAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                        FileSystemRights.Modify | FileSystemRights.Synchronize,
                         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                         PropagationFlags.None,
                         AccessControlType.Allow));

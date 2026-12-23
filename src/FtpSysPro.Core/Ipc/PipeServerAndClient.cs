@@ -105,7 +105,7 @@ namespace FtpSysPro.Core.Ipc
         private bool _disposed;
 
         public PipeServer(Func<IpcMessage, Task<IpcResponse>> handler, string pipeName = IpcConstants.PipeName)
-            : this(handler, pipeName, restrictToAdmins: true)
+            : this(handler, pipeName, restrictToAdmins: false)
         {
         }
 
@@ -198,7 +198,18 @@ namespace FtpSysPro.Core.Ipc
 
             if (!restrictToAdmins)
             {
-                // Unit-test only mode when running under a non-admin local account: allow ONLY current user SID
+                // Allow all local interactive/standard users to communicate with the local backup service
+                // (NetworkSid and AnonymousSid remain explicitly denied above, blocking remote SMB pipe access).
+                pipeSecurity.AddAccessRule(new PipeAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                    PipeAccessRights.ReadWrite,
+                    AccessControlType.Allow));
+
+                pipeSecurity.AddAccessRule(new PipeAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.InteractiveSid, null),
+                    PipeAccessRights.ReadWrite,
+                    AccessControlType.Allow));
+
                 using (var identity = WindowsIdentity.GetCurrent())
                 {
                     if (identity?.User != null)

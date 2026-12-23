@@ -124,7 +124,7 @@
 ```
 
 - **Dịch vụ hệ thống Windows Service (`FtpSysProService`)**: Đảm bảo các Job sao lưu thực thi chuẩn xác theo lịch ngay cả khi chưa có người dùng đăng nhập hệ thống (Unattended Execution).
-- **Inter-Process Communication (IPC)**: Kết nối giữa Tray Manager và Windows Service qua Named Pipe tốc độ cao với danh sách kiểm soát truy cập (ACL) nghiêm ngặt chỉ cho phép `Administrators` và `SYSTEM`.
+- **Inter-Process Communication (IPC)**: Kết nối giữa Tray Manager và Windows Service qua Named Pipe tốc độ cao dành cho người dùng cục bộ (`SYSTEM`, `Administrators`, `Users`), đồng thời chặn tuyệt đối truy cập mạng từ xa (`Network`) và ẩn danh (`Anonymous`).
 - **Lưu trữ bảo mật**: Cấu hình tại `C:\ProgramData\FtpSysPro`, mọi thông tin nhạy cảm (mật khẩu FTP/SFTP/UNC/SMTP/ZIP) đều được mã hoá an toàn bằng Windows DPAPI (`DataProtectionScope.LocalMachine`) kết hợp Application Entropy.
 
 ---
@@ -157,7 +157,7 @@
   - **Thẻ 2: History (Lịch sử thực thi)**: Bảng lịch sử các lần chạy sao lưu của Job được chọn: Thời gian bắt đầu, thời lượng, chế độ (Full/Incr), trạng thái (Thành công/Cảnh báo/Lỗi), dung lượng sao lưu, số tệp, số cảnh báo/lỗi, thông điệp kết quả. Kèm các nút: *Làm mới, Xoá lịch sử, Xem chi tiết*.
   - **Thẻ 3: Log (Nhật ký vận hành)**: Trình xem log thời gian thực phong cách Notepad++ nhúng trực tiếp, hỗ trợ chọn file log, lọc Job, lọc mức độ (`INF`, `WRN`, `ERR`), tìm kiếm từ khóa, tự động làm mới mỗi 3s, tự cuộn, nút mở Notepad và mở thư mục chứa log.
   - **Tiến độ thời gian thực (Real-time Progress & Percent)**: Thanh tiến độ kèm tỷ lệ phần trăm (%) hiển thị trực quan ngay trên thanh trạng thái.
-  - **Khay hệ thống & Quyền Quản trị viên (Administrator)**: Thu nhỏ ứng dụng vào khay hệ thống, khởi chạy chuẩn với quyền Quản trị viên (`requireAdministrator`) và tự khởi động cùng Windows qua Task Scheduler (`Highest Privileges`) để giao tiếp an toàn với Windows Service.
+  - **Khay hệ thống & Hỗ trợ đa người dùng (All-Users Task Scheduler)**: Tự khởi động ứng dụng quản trị dưới khay hệ thống cho **mọi tài khoản Windows đăng nhập trên máy** (cả Admin và Standard User) thông qua Task Scheduler theo nhóm `BUILTIN\Users` (`S-1-5-32-545`, chế độ chạy song song nhiều phiên và vẫn hoạt động bình thường ngay cả khi xoá user cài đặt).
 - **Hỗ trợ song ngữ**: Chuyển đổi linh hoạt giữa **Tiếng Việt** và **English**.
 
 ---
@@ -184,10 +184,10 @@ Script sẽ tự động:
 2. Biên dịch Solution ở cấu hình `Release` trên `.NET 8 (net8.0-windows)`.
 3. Chạy toàn bộ bộ kiểm thử tự động xUnit (99 tests).
 4. Publish bản **Self-Contained `win-x64`** (kèm sẵn runtime .NET 8) vào `dist\publish\win-x64\`.
-5. Tự động đóng gói bộ cài đặt `dist\FTPSys_Pro_Setup_v1.4.0.exe` bằng Inno Setup (nếu máy có Inno Setup 6).
+5. Tự động đóng gói bộ cài đặt `dist\FTPSys_Pro_Setup_v1.4.1.exe` bằng Inno Setup (nếu máy có Inno Setup 6).
 
 ### 3. Cài đặt bộ phần mềm hoàn chỉnh
-1. Chạy file cài đặt `FTPSys_Pro_Setup_v1.4.0.exe` bằng quyền Administrator.
+1. Chạy file cài đặt `FTPSys_Pro_Setup_v1.4.1.exe` bằng quyền Administrator.
 2. Trình cài đặt sẽ:
    - Cài đặt các file nhị phân vào thư mục `C:\Program Files\FTPSys Pro\`.
    - Khóa quyền thư mục dữ liệu `C:\ProgramData\FtpSysPro\` chỉ dành cho `SYSTEM` và `Administrators`.

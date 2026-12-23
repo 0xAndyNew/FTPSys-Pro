@@ -3,7 +3,7 @@
 
 #define MyAppName "FTPSys Pro"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.0"
+  #define MyAppVersion "1.4.1"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish\win-x64"
@@ -43,9 +43,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Dirs]
-; Restricted strictly to SYSTEM + Administrators (ConfigStore enforces NTFS ACL protection on startup)
-Name: "{commonappdata}\FtpSysPro"; Permissions: admins-full
-Name: "{commonappdata}\FtpSysPro\logs"; Permissions: admins-full
+; Shared machine data directory accessible to SYSTEM, Administrators, and local Users (for all-user Manager access)
+Name: "{commonappdata}\FtpSysPro"; Permissions: admins-full users-modify
+Name: "{commonappdata}\FtpSysPro\logs"; Permissions: admins-full users-modify
 
 [InstallDelete]
 ; Clean legacy .NET Framework 4.8 configuration files when upgrading from older versions
@@ -66,8 +66,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 Filename: "{app}\{#MyServiceExeName}"; Parameters: "--install"; Flags: runhidden; StatusMsg: "Đang cài đặt Windows Service..."
 ; Start Windows Service
 Filename: "sc.exe"; Parameters: "start FtpSysProService"; Flags: runhidden; StatusMsg: "Đang khởi động Windows Service..."
-; Launch Manager at end of setup (manifest requests requireAdministrator; shellexec avoids Win32 error 740)
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent shellexec
+; Launch Manager at end of setup under the logged-in user's desktop session
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 ; Remove Manager auto-start scheduled tasks if present

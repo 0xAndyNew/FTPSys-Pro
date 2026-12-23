@@ -59,6 +59,54 @@ namespace FtpSysPro.Core.Tests
         }
 
         [Fact]
+        public void PipeSecurity_AllLocalUsers_AllowsBuiltinUsersReadWrite_AndStillDeniesNetworkAndAnonymous()
+        {
+            var sec = PipeServer.BuildPipeSecurity(restrictToAdmins: false);
+            var rules = sec.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+                .Cast<PipeAccessRule>()
+                .ToList();
+
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var interactiveSid = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+            var networkSid = new SecurityIdentifier(WellKnownSidType.NetworkSid, null);
+            var anonSid = new SecurityIdentifier(WellKnownSidType.AnonymousSid, null);
+
+            Assert.Contains(rules, r => r.IdentityReference.Equals(systemSid) && r.AccessControlType == AccessControlType.Allow);
+            Assert.Contains(rules, r => r.IdentityReference.Equals(adminsSid) && r.AccessControlType == AccessControlType.Allow);
+            Assert.Contains(rules, r => r.IdentityReference.Equals(usersSid) && r.AccessControlType == AccessControlType.Allow && (r.PipeAccessRights & PipeAccessRights.ReadWrite) == PipeAccessRights.ReadWrite && (r.PipeAccessRights & PipeAccessRights.ChangePermissions) == 0);
+            Assert.Contains(rules, r => r.IdentityReference.Equals(interactiveSid) && r.AccessControlType == AccessControlType.Allow && (r.PipeAccessRights & PipeAccessRights.ReadWrite) == PipeAccessRights.ReadWrite && (r.PipeAccessRights & PipeAccessRights.ChangePermissions) == 0);
+            Assert.Contains(rules, r => r.IdentityReference.Equals(networkSid) && r.AccessControlType == AccessControlType.Deny);
+            Assert.Contains(rules, r => r.IdentityReference.Equals(anonSid) && r.AccessControlType == AccessControlType.Deny);
+        }
+
+        [Fact]
+        public void StartupTaskHelper_BuildAllUsersTaskXml_UsesBuiltinUsersGroupParallelAndNoTimeLimit()
+        {
+            var xml = StartupTaskHelper.BuildAllUsersTaskXml(@"C:\Program Files\FTPSys Pro\FtpSysPro.Manager.exe", minimized: true);
+
+            Assert.Contains($"<GroupId>{StartupTaskHelper.BuiltinUsersGroupSid}</GroupId>", xml);
+            Assert.Contains("<RunLevel>LeastPrivilege</RunLevel>", xml);
+            Assert.Contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>", xml);
+            Assert.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml);
+            Assert.Contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", xml);
+            Assert.Contains("<Arguments>--minimized</Arguments>", xml);
+            Assert.Contains(@"<Command>C:\Program Files\FTPSys Pro\FtpSysPro.Manager.exe</Command>", xml);
+            Assert.DoesNotContain("<UserId>", xml);
+        }
+
+        [Fact]
+        public void StartupTaskHelper_BuildAllUsersTaskXml_OmitsArgumentsWhenNotMinimizedAndEscapesPath()
+        {
+            var xml = StartupTaskHelper.BuildAllUsersTaskXml(@"C:\Tools\Backup & Restore\FtpSysPro.Manager.exe", minimized: false);
+
+            Assert.DoesNotContain("<Arguments>", xml);
+            Assert.Contains(@"<Command>C:\Tools\Backup &amp; Restore\FtpSysPro.Manager.exe</Command>", xml);
+            Assert.Contains(@"<WorkingDirectory>C:\Tools\Backup &amp; Restore</WorkingDirectory>", xml);
+        }
+
+        [Fact]
         public void SecretProtector_ProtectAndTryUnprotect_RoundTripsAndDetectsCorruption()
         {
             const string secret = "P@ssw0rd!TiếngViệt#2026";

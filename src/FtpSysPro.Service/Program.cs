@@ -171,6 +171,7 @@ namespace FtpSysPro.Service
                     _configStore.SaveConfig(newCfg);
                     _runner?.UpdateMaxConcurrency(newCfg.Settings?.MaxConcurrentJobs ?? 2);
                     _scheduler?.RefreshNextRunTimes();
+                    SyncAllUsersStartupTask(newCfg.Settings);
                     return IpcResponse.Ok(msgId, true);
 
                 case IpcActions.RunJob:
@@ -364,6 +365,30 @@ namespace FtpSysPro.Service
                     return IpcResponse.Fail(msgId, "Unknown action: " + msg.Action);
             }
         }
+
+        internal static void SyncAllUsersStartupTask(AppSettings settings)
+        {
+            try
+            {
+                bool enable = settings?.StartWithWindows ?? true;
+                bool minimized = settings?.StartMinimizedToTray ?? true;
+                if (!enable)
+                {
+                    StartupTaskHelper.DeleteStartupTasks();
+                    return;
+                }
+
+                var managerExe = StartupTaskHelper.ResolveSiblingManagerExePath();
+                if (!string.IsNullOrEmpty(managerExe))
+                {
+                    StartupTaskHelper.ConfigureAllUsersStartupTask(managerExe, enable: true, minimized: minimized);
+                }
+            }
+            catch (Exception ex)
+            {
+                try { Log.Warning(ex, "Failed to sync all-users Manager startup task"); } catch { }
+            }
+        }
     }
 
     internal static class Program
@@ -461,6 +486,15 @@ namespace FtpSysPro.Service
                 RunSc(scPath, $"description {FtpSysProWindowsService.ServiceNameConst} \"FtpSysPro automated folder backup service with FTP, SFTP and Local support.\"");
                 // Configure automatic service recovery on unexpected crash (restart after 60s)
                 RunSc(scPath, $"failure {FtpSysProWindowsService.ServiceNameConst} reset= 86400 actions= restart/60000/restart/60000/restart/60000");
+
+                // Register machine-wide all-users startup task for Manager (survives user deletion)
+                try
+                {
+                    var cfg = new ConfigStore().LoadConfig();
+                    FtpSysProWindowsService.SyncAllUsersStartupTask(cfg?.Settings);
+                }
+                catch { }
+
                 return 0;
             }
             catch (Exception ex)
@@ -496,6 +530,7 @@ namespace FtpSysPro.Service
                 }
 
                 var scPath = Path.Combine(Environment.SystemDirectory, "sc.exe");
+                try { StartupTaskHelper.DeleteStartupTasks(); } catch { }
                 return RunSc(scPath, $"delete {FtpSysProWindowsService.ServiceNameConst}");
             }
             catch (Exception ex)

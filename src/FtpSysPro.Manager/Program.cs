@@ -1,7 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -111,21 +108,7 @@ namespace FtpSysPro.Manager
                     }
                 }
 
-                // Option A security policy: Named Pipe & ProgramData are strictly Admin + SYSTEM only.
-                // If somehow started non-elevated, self-elevate cleanly via UAC.
-                if (!IsAdministrator())
-                {
-                    if (!TryRelaunchElevated(args))
-                    {
-                        string msg = Strings.IsVi
-                            ? "FTPSys Pro Manager yêu cầu quyền Quản trị viên (Administrator) để quản trị dịch vụ sao lưu và tệp cấu hình bảo mật."
-                            : "FTPSys Pro Manager requires Administrator privileges to manage the backup service and protected configuration.";
-                        MessageBox.Show(msg, Strings.AdminPromptTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }
-                    return;
-                }
-
-                // Load UI language after elevation so C:\ProgramData\FtpSysPro is accessible
+                // Load UI language from shared ProgramData config (accessible to all local users)
                 try
                 {
                     var cfg = new ConfigStore().LoadConfig();
@@ -156,63 +139,6 @@ namespace FtpSysPro.Manager
                     _singleInstanceMutex = null;
                 }
             }
-        }
-
-        private static bool TryRelaunchElevated(string[] args)
-        {
-            try
-            {
-                var passArgs = new List<string>();
-                if (args != null)
-                {
-                    foreach (var a in args)
-                    {
-                        if (!string.Equals(a, "--admin", StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(a, "--runas", StringComparison.OrdinalIgnoreCase))
-                        {
-                            passArgs.Add(QuoteArgument(a));
-                        }
-                    }
-                }
-
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = Application.ExecutablePath,
-                    Arguments = string.Join(" ", passArgs),
-                    UseShellExecute = true,
-                    Verb = "runas"
-                };
-
-                // Release single-instance mutex BEFORE launching elevated process
-                if (_singleInstanceMutex != null)
-                {
-                    try { _singleInstanceMutex.ReleaseMutex(); } catch { }
-                    try { _singleInstanceMutex.Dispose(); } catch { }
-                    _singleInstanceMutex = null;
-                }
-
-                using (Process.Start(startInfo))
-                {
-                }
-                return true;
-            }
-            catch (Win32Exception)
-            {
-                // User cancelled UAC
-                return false;
-            }
-            catch (Exception ex)
-            {
-                LogCrash("TryRelaunchElevated", ex, null);
-                return false;
-            }
-        }
-
-        private static string QuoteArgument(string arg)
-        {
-            if (string.IsNullOrEmpty(arg)) return "\"\"";
-            if (arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) return arg;
-            return "\"" + arg.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         }
 
         private static void LogCrash(string source, Exception ex, string rawText)

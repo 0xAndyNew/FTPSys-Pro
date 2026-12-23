@@ -49,7 +49,7 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal("ZIP Compression (Level: 5)", Strings.DetailZipLevel(5));
             Assert.Equal("Direct Copy (Uncompressed)", Strings.DetailDirectCopy);
             Assert.False(string.IsNullOrWhiteSpace(Strings.AppVersion));
-            Assert.Equal("1.4.0", Strings.AppVersion);
+            Assert.Equal("1.4.1", Strings.AppVersion);
         }
 
         [Theory]

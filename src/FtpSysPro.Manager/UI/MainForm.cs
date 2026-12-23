@@ -912,17 +912,33 @@ namespace FtpSysPro.Manager.UI
                     _currentConfig.Settings = dlg.ResultSettings;
                     Strings.SetLanguage(_currentConfig.Settings.Language);
                     UpdateUiLanguage();
-                    if (await SaveConfigToServiceAsync())
+                    var (saved, savedViaService) = await SaveConfigWithSourceAsync();
+                    if (saved)
                     {
-                        Utils.StartupHelper.SetRunAtStartup(
-                            _currentConfig.Settings.StartWithWindows,
-                            _currentConfig.Settings.StartMinimizedToTray);
+                        if (savedViaService)
+                        {
+                            // Service (LocalSystem) already updated the all-users Task Scheduler entry;
+                            // remove any legacy per-user Run entry to prevent duplicate launches.
+                            Utils.StartupHelper.DeleteLegacyCurrentUserRunValue();
+                        }
+                        else
+                        {
+                            Utils.StartupHelper.SetRunAtStartup(
+                                _currentConfig.Settings.StartWithWindows,
+                                _currentConfig.Settings.StartMinimizedToTray);
+                        }
                     }
                 }
             }
         }
 
         private async Task<bool> SaveConfigToServiceAsync()
+        {
+            var (saved, _) = await SaveConfigWithSourceAsync();
+            return saved;
+        }
+
+        private async Task<(bool Saved, bool SavedViaService)> SaveConfigWithSourceAsync()
         {
             EnsureConfig();
 
@@ -938,7 +954,7 @@ namespace FtpSysPro.Manager.UI
                     });
 
                     if (resp != null && resp.Success)
-                        return true;
+                        return (true, true);
                 }
                 catch
                 {
@@ -949,7 +965,7 @@ namespace FtpSysPro.Manager.UI
             try
             {
                 _configStore.SaveConfig(_currentConfig);
-                return true;
+                return (true, false);
             }
             catch (Exception ex)
             {
@@ -959,7 +975,7 @@ namespace FtpSysPro.Manager.UI
                         (Strings.IsVi ? "Không thể lưu cấu hình: " : "Failed to save configuration: ") + ex.Message,
                         Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
-                return false;
+                return (false, false);
             }
         }
 

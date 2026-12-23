@@ -1,7 +1,7 @@
 using System;
 using System.Diagnostics;
-using System.IO;
 using System.Windows.Forms;
+using FtpSysPro.Core.Config;
 using Microsoft.Win32;
 
 namespace FtpSysPro.Manager.Utils
@@ -10,15 +10,20 @@ namespace FtpSysPro.Manager.Utils
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string AppRunName = "FTPSys Pro Manager";
-        private const string PrimaryTaskName = "FTPSys Pro Manager Startup";
-        private const string LegacyTaskName = "FtpSysPro Manager Startup";
 
         public static bool IsRunAtStartup()
         {
             try
             {
-                if (ScheduledTaskExists(PrimaryTaskName))
+                if (StartupTaskHelper.ScheduledTaskExists(StartupTaskHelper.PrimaryTaskName))
                     return true;
+
+                using (var key = Registry.LocalMachine.OpenSubKey(RunKeyPath, false))
+                {
+                    var val = key?.GetValue(AppRunName) as string;
+                    if (!string.IsNullOrWhiteSpace(val))
+                        return true;
+                }
 
                 using (var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
                 {
@@ -34,56 +39,39 @@ namespace FtpSysPro.Manager.Utils
 
         public static void SetRunAtStartup(bool enable, bool minimized = true)
         {
-            // Clean up legacy HKCU\Run entry (Windows Explorer silently skips requireAdministrator EXEs in Run key)
-            DeleteRegistryRunValue();
+            // Clean up legacy per-user HKCU\Run entry so users don't get duplicate tray instances
+            DeleteLegacyCurrentUserRunValue();
 
             if (enable)
             {
                 string exePath = Application.ExecutablePath;
-                string tr = minimized ? $"\\\"{exePath}\\\" --minimized" : $"\\\"{exePath}\\\"";
+                if (StartupTaskHelper.ConfigureAllUsersStartupTask(exePath, enable: true, minimized: minimized))
+                    return;
 
-                // Use Task Scheduler with /RL HIGHEST so elevated Manager auto-starts smoothly at logon without UAC block
-                int exitCode = RunSchtasks($"/Create /TN \"{PrimaryTaskName}\" /SC ONLOGON /RL HIGHEST /TR \"{tr}\" /F");
-                if (exitCode != 0)
+                // Fallback when running offline without Administrator privileges: per-user HKCU\Run
+                try
                 {
-                    // Fallback to HKCU\Run if Task Scheduler is unavailable
-                    try
+                    using (var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true))
                     {
-                        using (var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true))
+                        if (key != null)
                         {
-                            if (key != null)
-                            {
-                                string val = minimized ? $"\"{exePath}\" --minimized" : $"\"{exePath}\"";
-                                key.SetValue(AppRunName, val);
-                            }
+                            string val = minimized ? $"\"{exePath}\" --minimized" : $"\"{exePath}\"";
+                            key.SetValue(AppRunName, val);
                         }
                     }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine("[StartupHelper] Registry fallback failed: " + ex.Message);
-                    }
                 }
-
-                // Remove old duplicate task name if present
-                if (ScheduledTaskExists(LegacyTaskName))
+                catch (Exception ex)
                 {
-                    RunSchtasks($"/Delete /TN \"{LegacyTaskName}\" /F");
+                    Debug.WriteLine("[StartupHelper] Registry fallback failed: " + ex.Message);
                 }
             }
             else
             {
-                if (ScheduledTaskExists(PrimaryTaskName))
-                {
-                    RunSchtasks($"/Delete /TN \"{PrimaryTaskName}\" /F");
-                }
-                if (ScheduledTaskExists(LegacyTaskName))
-                {
-                    RunSchtasks($"/Delete /TN \"{LegacyTaskName}\" /F");
-                }
+                StartupTaskHelper.DeleteStartupTasks();
             }
         }
 
-        private static void DeleteRegistryRunValue()
+        public static void DeleteLegacyCurrentUserRunValue()
         {
             try
             {
@@ -97,38 +85,7 @@ namespace FtpSysPro.Manager.Utils
             }
             catch (Exception ex)
             {
-                Debug.WriteLine("[StartupHelper] DeleteRegistryRunValue failed: " + ex.Message);
-            }
-        }
-
-        private static bool ScheduledTaskExists(string taskName)
-        {
-            return RunSchtasks($"/Query /TN \"{taskName}\"") == 0;
-        }
-
-        private static int RunSchtasks(string arguments)
-        {
-            try
-            {
-                var schtasksPath = Path.Combine(Environment.SystemDirectory, "schtasks.exe");
-                var psi = new ProcessStartInfo
-                {
-                    FileName = schtasksPath,
-                    Arguments = arguments,
-                    CreateNoWindow = true,
-                    UseShellExecute = false
-                };
-                using (var p = Process.Start(psi))
-                {
-                    if (p == null) return -1;
-                    p.WaitForExit(10000);
-                    return p.ExitCode;
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine("[StartupHelper] schtasks failed: " + ex.Message);
-                return -1;
+                Debug.WriteLine("[StartupHelper] DeleteLegacyCurrentUserRunValue failed: " + ex.Message);
             }
         }
     }
