@@ -1,13 +1,16 @@
 # Hướng dẫn cho AI Agent — FTPSys Pro
 
-## 1. Quy tắc bắt buộc về Bộ cài đặt & GitHub Releases
+## 1. Quy tắc bắt buộc về Build, Commit Git & GitHub Releases
 
+- **Mỗi khi build / đóng gói ứng dụng (build app), BẮT BUỘC phải đồng bộ phiên bản mới `<X.Y.Z>`, commit toàn bộ mã nguồn khớp 100% với bộ cài vừa build, gắn tag `v<X.Y.Z>` và đẩy đầy đủ lên Git (`main` + tag `v<X.Y.Z>`)**.
 - **Mọi phiên bản bộ cài đặt (`FTPSys_Pro_Setup_v<X.Y.Z>.exe`) PHẢI luôn được đẩy lên mục GitHub Releases** tại `https://github.com/0xAndyNew/FTPSys-Pro/releases`.
+- **KHÔNG để lệch giữa bộ cài và Git**: Không được chỉ build bộ cài cục bộ rồi bỏ quên commit/push mã nguồn và tag lên Git (trừ khi người dùng yêu cầu rõ ràng là chỉ build thử nghiệm và không đẩy Git).
 - **KHÔNG commit file `.exe` hoặc thư mục `dist/` vào Git** (`dist/` được loại trừ trong `.gitignore`).
 - Cơ chế phát hành lên **Releases** được tự động hóa qua `.github/workflows/build.yml` mỗi khi có **Git tag dạng `v<X.Y.Z>`** được đẩy lên remote `origin`.
-- Do đó, bất cứ khi nào người dùng yêu cầu **đóng gói**, **phát hành**, hoặc **cập nhật Git sau khi chỉnh sửa tính năng/sửa lỗi**:
-  1. **KHÔNG được chỉ `git push origin main` mà quên đẩy tag `v<X.Y.Z>`**.
-  2. **KHÔNG được tái sử dụng tag đã tồn tại trên `origin`** — luôn tăng phiên bản `<X.Y.Z>` mới (ví dụ `1.4.2` → `1.4.3` cho sửa lỗi/bổ sung nhỏ, hoặc `1.5.0` cho tính năng lớn).
+- Do đó, bất cứ khi nào người dùng yêu cầu **build app**, **đóng gói**, **phát hành**, hoặc **cập nhật sau khi chỉnh sửa tính năng/sửa lỗi**:
+  1. **LUÔN tăng số phiên bản `<X.Y.Z>` mới** trước khi build — **KHÔNG tái sử dụng tag đã tồn tại trên `origin`** (ví dụ `1.4.2` → `1.4.3` cho sửa lỗi/bổ sung nhỏ, hoặc `1.5.0` cho tính năng lớn).
+  2. **LUÔN build, pass 100% unit tests và đóng gói thành công `dist/FTPSys_Pro_Setup_v<X.Y.Z>.exe`**.
+  3. **LUÔN commit đầy đủ mã nguồn khớp bộ cài, gắn tag `v<X.Y.Z>` và đẩy cả `git push origin main` lẫn `git push origin v<X.Y.Z>`** để GitHub Releases có đúng bộ cài tương ứng.
 
 ---
 
