@@ -1396,6 +1396,13 @@ namespace FtpSysPro.Manager.UI
                     retText = Strings.RetentionDaysText(job.Retention.KeepDays);
                 else if (job.Retention.Type == RetentionType.KeepFullCount)
                     retText = Strings.RetentionCountText(job.Retention.KeepFullCount);
+
+                if (job.BackupType == BackupType.Incremental &&
+                    job.Retention.AutoFullAfterIncrementals &&
+                    job.Retention.FullBackupEveryNIncrementals > 0)
+                {
+                    retText += " | " + Strings.RetentionAutoFullSummary(job.Retention.FullBackupEveryNIncrementals);
+                }
             }
             AddPropertyRow(Strings.PropRetention, retText);
 

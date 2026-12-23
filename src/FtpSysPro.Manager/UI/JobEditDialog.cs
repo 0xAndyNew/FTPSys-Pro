@@ -141,6 +141,11 @@ namespace FtpSysPro.Manager.UI
         private NumericUpDown numKeepDays;
         private Label lblKeepDaysSuffix;
         private RadioButton rbKeepAll;
+        private GroupBox grpAutoFull;
+        private CheckBox chkAutoFullAfterIncr;
+        private NumericUpDown numFullEveryNIncr;
+        private Label lblFullEveryNIncrSuffix;
+        private Label lblAutoFullHint;
 
         // Notification
         private CheckBox chkNotificationEnabled;
@@ -1900,7 +1905,52 @@ namespace FtpSysPro.Manager.UI
                 rbKeepAll
             });
 
-            page.Controls.AddRange(new Control[] { pnlRetentionModeBanner, grpRetention });
+            // Periodic Full rotation group (shown for Incremental jobs)
+            grpAutoFull = new GroupBox
+            {
+                Text = Strings.AutoFullSectionTitle,
+                Location = new Point(15, 232),
+                Size = new Size(685, 108),
+                Font = _uiFont
+            };
+
+            chkAutoFullAfterIncr = new CheckBox
+            {
+                Text = Strings.AutoFullAfterIncr,
+                Location = new Point(20, 28),
+                AutoSize = true
+            };
+            numFullEveryNIncr = new NumericUpDown
+            {
+                Location = new Point(310, 26),
+                Width = 65,
+                Minimum = 1,
+                Maximum = 365,
+                Value = 6,
+                Enabled = false
+            };
+            lblFullEveryNIncrSuffix = new Label
+            {
+                Text = Strings.AutoFullIncrUnit,
+                Location = new Point(383, 28),
+                AutoSize = true
+            };
+            lblAutoFullHint = new Label
+            {
+                Text = Strings.AutoFullHint,
+                Location = new Point(20, 62),
+                Size = new Size(645, 36),
+                ForeColor = Color.DimGray,
+                Font = _stepRegularFont
+            };
+
+            chkAutoFullAfterIncr.CheckedChanged += (s, e) => numFullEveryNIncr.Enabled = chkAutoFullAfterIncr.Checked;
+
+            grpAutoFull.Controls.AddRange(new Control[] {
+                chkAutoFullAfterIncr, numFullEveryNIncr, lblFullEveryNIncrSuffix, lblAutoFullHint
+            });
+
+            page.Controls.AddRange(new Control[] { pnlRetentionModeBanner, grpRetention, grpAutoFull });
             return page;
         }
 
@@ -1943,6 +1993,13 @@ namespace FtpSysPro.Manager.UI
 
             numKeepDays.Location = new Point(Math.Max(220, rbKeepDays.Right + 8), 68);
             lblKeepDaysSuffix.Location = new Point(numKeepDays.Right + 8, 70);
+
+            if (grpAutoFull != null)
+            {
+                grpAutoFull.Visible = !isFull;
+                numFullEveryNIncr.Location = new Point(Math.Max(275, chkAutoFullAfterIncr.Right + 8), 26);
+                lblFullEveryNIncrSuffix.Location = new Point(numFullEveryNIncr.Right + 8, 28);
+            }
 
             pnlRetentionModeBanner.Invalidate();
         }
@@ -2107,6 +2164,9 @@ namespace FtpSysPro.Manager.UI
                 // Retention (always load both numeric fields so toggling radio preserves stored values)
                 numKeepDays.Value = ClampNumeric(_job.Retention.KeepDays > 0 ? _job.Retention.KeepDays : 30, numKeepDays);
                 numKeepFullCount.Value = ClampNumeric(_job.Retention.KeepFullCount > 0 ? _job.Retention.KeepFullCount : 5, numKeepFullCount);
+                chkAutoFullAfterIncr.Checked = _job.Retention.AutoFullAfterIncrementals;
+                numFullEveryNIncr.Value = ClampNumeric(_job.Retention.FullBackupEveryNIncrementals > 0 ? _job.Retention.FullBackupEveryNIncrementals : 6, numFullEveryNIncr);
+                numFullEveryNIncr.Enabled = chkAutoFullAfterIncr.Checked;
                 switch (_job.Retention.Type)
                 {
                     case RetentionType.KeepDays:
@@ -2140,6 +2200,7 @@ namespace FtpSysPro.Manager.UI
                 _isLoading = false;
             }
 
+            UpdateRetentionUI();
             UpdateSourceSummary();
         }
 
@@ -2230,6 +2291,8 @@ namespace FtpSysPro.Manager.UI
             // Retention
             _job.Retention.KeepDays = (int)numKeepDays.Value;
             _job.Retention.KeepFullCount = (int)numKeepFullCount.Value;
+            _job.Retention.AutoFullAfterIncrementals = chkAutoFullAfterIncr.Checked;
+            _job.Retention.FullBackupEveryNIncrementals = (int)numFullEveryNIncr.Value;
             if (rbKeepDays.Checked)
                 _job.Retention.Type = RetentionType.KeepDays;
             else if (rbKeepAll.Checked)

@@ -156,6 +156,21 @@ namespace FtpSysPro.Core.Engine
                             baseFullSetId = null;
                             result.Warnings.Add("Base Full backup set is missing on destination. Converting Incremental backup to Full backup.");
                         }
+                        else if (job.Retention != null &&
+                                 job.Retention.AutoFullAfterIncrementals &&
+                                 job.Retention.FullBackupEveryNIncrementals > 0)
+                        {
+                            var localManifests = _configStore.LoadLocalManifests(job.Id);
+                            int incrCount = CountIncrementalsInCurrentChain(localManifests, baseFullSetId);
+                            if (incrCount >= job.Retention.FullBackupEveryNIncrementals)
+                            {
+                                effectiveType = BackupType.Full;
+                                previousManifest = null;
+                                baseFullSetId = null;
+                                _configStore.AppendJobLog(job.Id, job.Name, "INF",
+                                    $"Đã đạt {incrCount} bản Incremental trong chuỗi hiện tại (ngưỡng {job.Retention.FullBackupEveryNIncrementals}). Tự động chuyển sang chạy bản Full mới.");
+                            }
+                        }
                     }
                 }
 
@@ -418,6 +433,42 @@ namespace FtpSysPro.Core.Engine
             }
 
             return result;
+        }
+
+        internal static int CountIncrementalsInCurrentChain(
+            IEnumerable<BackupSetManifest> localManifests,
+            string baseFullSetId)
+        {
+            if (localManifests == null || string.IsNullOrEmpty(baseFullSetId))
+                return 0;
+
+            var chronological = localManifests
+                .Where(m => m != null && !string.IsNullOrEmpty(m.BackupSetId))
+                .OrderBy(m => m.CreatedUtc)
+                .ThenBy(m => m.BackupType == BackupType.Full ? 0 : 1)
+                .ThenBy(m => m.BackupSetId, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            int count = 0;
+            bool inCurrentChain = false;
+            foreach (var m in chronological)
+            {
+                if (m.BackupType == BackupType.Full)
+                {
+                    inCurrentChain = string.Equals(m.BackupSetId, baseFullSetId, StringComparison.OrdinalIgnoreCase);
+                    if (inCurrentChain)
+                        count = 0;
+                    continue;
+                }
+
+                if (string.Equals(m.BaseFullBackupSetId, baseFullSetId, StringComparison.OrdinalIgnoreCase) ||
+                    (string.IsNullOrEmpty(m.BaseFullBackupSetId) && inCurrentChain))
+                {
+                    count++;
+                }
+            }
+
+            return count;
         }
 
         private static async Task<bool> VerifyBackupSetExistsOnDestinationAsync(
