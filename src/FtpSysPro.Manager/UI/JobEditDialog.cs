@@ -425,8 +425,22 @@ namespace FtpSysPro.Manager.UI
                         return false;
                     }
 
-                    // Validate canonical local/UNC destination path and prevent infinite self-backup recursion
+                    // Validate canonical local/UNC destination path and prevent relative paths or self-backup recursion
                     var rawDest = NormalizeLocalOrDrivePath(txtLocalPath.Text);
+                    if (!Path.IsPathFullyQualified(rawDest))
+                    {
+                        if (showWarning)
+                        {
+                            MessageBox.Show(this,
+                                Strings.IsVi
+                                    ? "Đường dẫn kho lưu trữ đích phải là đường dẫn đầy đủ (vd: D:\\Backups hoặc \\\\server\\share)."
+                                    : "Destination path must be a fully qualified path (e.g., D:\\Backups or \\\\server\\share).",
+                                Strings.IsVi ? "Đường dẫn không hợp lệ" : "Invalid Path",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            txtLocalPath.Focus();
+                        }
+                        return false;
+                    }
                     string canonicalDest;
                     try
                     {
@@ -918,7 +932,7 @@ namespace FtpSysPro.Manager.UI
                     FormBorderStyle = FormBorderStyle.FixedDialog,
                     MaximizeBox = false,
                     MinimizeBox = false,
-                    Font = new Font("Segoe UI", 9F)
+                    Font = _uiFont
                 })
                 {
                     var lbl = new Label
@@ -2710,7 +2724,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.IsVi ? "Thời điểm thực thi:" : "Execution time:",
                 Location = new Point(0, 15),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _schedBoldFont
             };
             dtpTimeOfDay = new DateTimePicker { Location = new Point(125, 12), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 90 };
             dtpTimeOfDay.ValueChanged += (s, e) => SyncTimePickers(dtpTimeOfDay);
@@ -2727,7 +2741,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.IsVi ? "Thời điểm thực thi:" : "Execution time:",
                 Location = new Point(0, 12),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _schedBoldFont
             };
             dtpTimeOfDayWeekly = new DateTimePicker { Location = new Point(125, 10), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 90 };
             dtpTimeOfDayWeekly.ValueChanged += (s, e) => SyncTimePickers(dtpTimeOfDayWeekly);
@@ -2737,7 +2751,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.IsVi ? "Ngày thực thi trong tuần:" : "Days of the week:",
                 Location = new Point(0, 45),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _schedBoldFont
             };
             clbDaysOfWeek = new CheckedListBox
             {
@@ -2782,7 +2796,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.IsVi ? "Ngày trong tháng (1 - 31):" : "Day of month (1 - 31):",
                 Location = new Point(0, 15),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _schedBoldFont
             };
             numDayOfMonth = new NumericUpDown { Location = new Point(175, 12), Width = 65, Minimum = 1, Maximum = 31, Value = 1 };
 
@@ -2791,7 +2805,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.IsVi ? "Thời điểm thực thi:" : "Execution time:",
                 Location = new Point(0, 52),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _schedBoldFont
             };
             dtpTimeOfDayMonthly = new DateTimePicker { Location = new Point(175, 48), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 90 };
             dtpTimeOfDayMonthly.ValueChanged += (s, e) => SyncTimePickers(dtpTimeOfDayMonthly);
@@ -2808,7 +2822,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.IsVi ? "Chu kỳ lặp lại:" : "Repeat every:",
                 Location = new Point(0, 15),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _schedBoldFont
             };
             numRepeatInterval = new NumericUpDown { Location = new Point(115, 12), Width = 70, Minimum = 1, Maximum = 1440, Value = 60 };
             var lblUnit = new Label { Text = Strings.IsVi ? "phút" : "minutes", Location = new Point(190, 15), AutoSize = true };
@@ -2818,7 +2832,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.IsVi ? "Trong khung giờ:" : "Between hours:",
                 Location = new Point(0, 52),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _schedBoldFont
             };
             dtpRepeatStart = new DateTimePicker { Location = new Point(115, 48), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Width = 105 };
             var lblTo = new Label { Text = Strings.IsVi ? "đến" : "to", Location = new Point(228, 52), AutoSize = true };
@@ -2836,7 +2850,7 @@ namespace FtpSysPro.Manager.UI
                 Text = Strings.IsVi ? "Thời điểm thực thi:" : "Execution time:",
                 Location = new Point(0, 15),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = _schedBoldFont
             };
             dtpOnce = new DateTimePicker { Location = new Point(125, 12), CustomFormat = "yyyy-MM-dd HH:mm", Format = DateTimePickerFormat.Custom, Width = 155 };
 

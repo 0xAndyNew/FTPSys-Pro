@@ -684,7 +684,7 @@ namespace FtpSysPro.Manager.UI
         private void InvalidateRestorePoints()
         {
             _scanRequestId++;
-            _scanCts?.Cancel();
+            try { _scanCts?.Cancel(); } catch { }
             lvBackupSets.Items.Clear();
             ClearRestorePreview();
         }
@@ -783,7 +783,9 @@ namespace FtpSysPro.Manager.UI
                     ForeColor = Color.FromArgb(10, 80, 180),
                     Font = _boldFont
                 };
-                row.SubItems.Add(_folderStats[string.Empty].GetSizeDisplay(Strings.IsVi));
+                row.SubItems.Add(_folderStats.TryGetValue(string.Empty, out var totalStats)
+                    ? totalStats.GetSizeDisplay(Strings.IsVi)
+                    : "-");
                 lvSelectiveFolders.Items.Add(row);
                 lblSelectedSubFoldersCount.Text = Strings.IsVi ? "Đã chọn toàn bộ" : "All selected";
                 lblSelectedSubFoldersCount.ForeColor = row.ForeColor;
@@ -937,8 +939,8 @@ namespace FtpSysPro.Manager.UI
 
         private void ClearRestorePreview()
         {
-            _previewCts?.Cancel();
-            _zipPreview?.Dispose();
+            try { _previewCts?.Cancel(); } catch { }
+            try { _zipPreview?.Dispose(); } catch { }
             _zipPreview = null;
             _selectedFileVersions.Clear();
             _allRestoreItemsSelected = false;
@@ -956,7 +958,7 @@ namespace FtpSysPro.Manager.UI
 
             bool isSftp = cboRemoteProto.SelectedIndex == 1;
             var destination = BuildRemoteDestinationConfig(isSftp, txtRemoteHost.Text.Trim());
-            return (destination, isSftp ? destination.SftpRemotePath : destination.FtpRemotePath, null);
+            return (destination, string.Empty, null);
         }
 
         private void UpdateSourceModeUi()
@@ -967,6 +969,13 @@ namespace FtpSysPro.Manager.UI
 
             _scanRequestId++;
             try { _scanCts?.Cancel(); } catch { }
+
+            ClearRestorePreview();
+            _selectedRestoreItems.Clear();
+            _folderStats.Clear();
+            if (chkSelectiveFolder != null && chkSelectiveFolder.Checked)
+                chkSelectiveFolder.Checked = false;
+            UpdateFolderSelectionDisplay();
 
             lvBackupSets.Items.Clear();
             _loadedSets.Clear();
@@ -1067,7 +1076,7 @@ namespace FtpSysPro.Manager.UI
             var req = new ListBackupSetsRequest
             {
                 CustomDestination = dest,
-                RemoteRoot = isSftp ? dest.SftpRemotePath : dest.FtpRemotePath
+                RemoteRoot = string.Empty
             };
 
             await QueryBackupSetsAsync(req, Strings.IsVi
@@ -1133,9 +1142,13 @@ namespace FtpSysPro.Manager.UI
         {
             int requestId = ++_scanRequestId;
             try { _scanCts?.Cancel(); } catch { }
+            try { _scanCts?.Dispose(); } catch { }
             _scanCts = new System.Threading.CancellationTokenSource();
             var ct = _scanCts.Token;
 
+            ClearRestorePreview();
+            _selectedRestoreItems.Clear();
+            _folderStats.Clear();
             lvBackupSets.Items.Clear();
             _loadedSets.Clear();
             lblStatus.Text = statusText;
@@ -1408,7 +1421,7 @@ namespace FtpSysPro.Manager.UI
                 {
                     var isSftp = cboRemoteProto.SelectedIndex == 1;
                     req.CustomDestination = BuildRemoteDestinationConfig(isSftp, txtRemoteHost.Text.Trim());
-                    req.RemoteRoot = isSftp ? req.CustomDestination.SftpRemotePath : req.CustomDestination.FtpRemotePath;
+                    req.RemoteRoot = string.Empty;
                 }
 
                 RestoreResult result = null;
@@ -1595,6 +1608,7 @@ namespace FtpSysPro.Manager.UI
         {
             if (disposing)
             {
+                ClearRestorePreview();
                 try { _scanCts?.Cancel(); _scanCts?.Dispose(); } catch { }
                 try { _restoreCts?.Cancel(); _restoreCts?.Dispose(); } catch { }
                 _lvMenu?.Dispose();

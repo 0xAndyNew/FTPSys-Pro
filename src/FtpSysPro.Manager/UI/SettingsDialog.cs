@@ -268,7 +268,7 @@ namespace FtpSysPro.Manager.UI
                     {
                         Action = IpcActions.SendTestEmail,
                         PayloadJson = Newtonsoft.Json.JsonConvert.SerializeObject(req)
-                    });
+                    }, timeoutMs: 35000);
 
                     if (IsDisposed || Disposing) return;
 

@@ -159,12 +159,21 @@ namespace FtpSysPro.Core.Notification
 
                 if (!string.IsNullOrEmpty(_settings.Username))
                 {
-                    var plainPass = SecretProtector.Unprotect(_settings.PasswordProtected);
+                    string plainPass = string.Empty;
+                    if (!string.IsNullOrEmpty(_settings.PasswordProtected))
+                    {
+                        if (!SecretProtector.TryUnprotect(_settings.PasswordProtected, out plainPass, out var decryptErr))
+                        {
+                            throw new InvalidOperationException(
+                                "Failed to decrypt SMTP password (DPAPI). Re-enter SMTP password in Settings." +
+                                (decryptErr != null ? $" ({decryptErr.Message})" : string.Empty));
+                        }
+                    }
                     await client.AuthenticateAsync(_settings.Username, plainPass, cancellationToken);
                 }
 
                 await client.SendAsync(message, cancellationToken);
-                await client.DisconnectAsync(true, cancellationToken);
+                try { await client.DisconnectAsync(true, CancellationToken.None); } catch { }
                 return true;
             }
         }

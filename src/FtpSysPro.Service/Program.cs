@@ -63,6 +63,18 @@ namespace FtpSysPro.Service
             Interlocked.Exchange(ref _stopped, 0);
             try
             {
+                // Bootstrap fallback logger before LoadConfig() so early startup errors are never lost
+                var bootstrapLogDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FtpSysPro", "logs");
+                try
+                {
+                    Directory.CreateDirectory(bootstrapLogDir);
+                    Log.Logger = new LoggerConfiguration()
+                        .MinimumLevel.Information()
+                        .WriteTo.File(Path.Combine(bootstrapLogDir, "service-.log"), rollingInterval: RollingInterval.Day, rollOnFileSizeLimit: true, fileSizeLimitBytes: 100L * 1024 * 1024, retainedFileCountLimit: 30, shared: true)
+                        .CreateLogger();
+                }
+                catch { }
+
                 _configStore = new ConfigStore();
                 var cfg = _configStore.LoadConfig();
                 int keepLogDays = Math.Max(1, Math.Min(3650, cfg.Settings?.KeepLogsDays ?? 30));
@@ -70,7 +82,7 @@ namespace FtpSysPro.Service
                 var logFile = Path.Combine(_configStore.LogsDirectory, "service-.log");
                 var logCfg = new LoggerConfiguration()
                     .MinimumLevel.Information()
-                    .WriteTo.File(logFile, rollingInterval: RollingInterval.Day, retainedFileCountLimit: keepLogDays, shared: true);
+                    .WriteTo.File(logFile, rollingInterval: RollingInterval.Day, rollOnFileSizeLimit: true, fileSizeLimitBytes: 100L * 1024 * 1024, retainedFileCountLimit: keepLogDays, shared: true);
 
                 if (Environment.UserInteractive)
                 {
@@ -79,6 +91,12 @@ namespace FtpSysPro.Service
 
                 Log.Logger = logCfg.CreateLogger();
                 Log.Information("Starting FtpSysPro Windows Service (64-bit: {Is64Bit})...", Environment.Is64BitProcess);
+
+                // Clean up orphaned staging temp directories left behind by unexpected power loss / crashes
+                CleanupOrphanedTempDirectories(_configStore.TempDirectory);
+
+                // Self-heal auto-start scheduled task if Settings changed while service was offline
+                SyncAllUsersStartupTask(cfg.Settings);
 
                 _serviceStopCts = new CancellationTokenSource();
                 _runner = new JobRunner(_configStore, cfg.Settings?.MaxConcurrentJobs ?? 2);
@@ -366,6 +384,26 @@ namespace FtpSysPro.Service
             }
         }
 
+        private static void CleanupOrphanedTempDirectories(string tempDirectory)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(tempDirectory) || !Directory.Exists(tempDirectory))
+                    return;
+
+                foreach (var dir in Directory.GetDirectories(tempDirectory))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (name.StartsWith("run_", StringComparison.OrdinalIgnoreCase) ||
+                        name.StartsWith("restore_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { Directory.Delete(dir, true); } catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
         internal static void SyncAllUsersStartupTask(AppSettings settings)
         {
             try
@@ -552,7 +590,11 @@ namespace FtpSysPro.Service
             using (var p = Process.Start(psi))
             {
                 if (p == null) return -1;
-                p.WaitForExit(30000);
+                if (!p.WaitForExit(30000))
+                {
+                    try { p.Kill(); } catch { }
+                    return -1;
+                }
                 return p.ExitCode;
             }
         }

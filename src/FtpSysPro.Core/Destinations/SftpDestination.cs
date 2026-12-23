@@ -78,7 +78,8 @@ namespace FtpSysPro.Core.Destinations
 
             var client = new SftpClient(connInfo)
             {
-                KeepAliveInterval = TimeSpan.FromSeconds(30)
+                KeepAliveInterval = TimeSpan.FromSeconds(30),
+                OperationTimeout = TimeSpan.FromSeconds(60)
             };
 
             client.HostKeyReceived += (sender, e) =>
@@ -175,6 +176,11 @@ namespace FtpSysPro.Core.Destinations
                 var client = await EnsureConnectedLockedAsync(cancellationToken).ConfigureAwait(false);
                 await action(client).ConfigureAwait(false);
             }
+            catch (Exception ex) when (IsTransportException(ex))
+            {
+                DisposeClientResourcesLocked();
+                throw;
+            }
             finally
             {
                 _semaphore.Release();
@@ -189,15 +195,33 @@ namespace FtpSysPro.Core.Destinations
                 var client = await EnsureConnectedLockedAsync(cancellationToken).ConfigureAwait(false);
                 return await action(client).ConfigureAwait(false);
             }
+            catch (Exception ex) when (IsTransportException(ex))
+            {
+                DisposeClientResourcesLocked();
+                throw;
+            }
             finally
             {
                 _semaphore.Release();
             }
         }
 
+        private static bool IsTransportException(Exception ex)
+        {
+            if (ex is OperationCanceledException) return false;
+            if (ex is SftpPathNotFoundException || ex is SftpPermissionDeniedException) return false;
+            return ex is SshException || ex is IOException || ex is System.Net.Sockets.SocketException || ex is ObjectDisposedException;
+        }
+
         internal string ResolveRemotePath(string path)
         {
             var baseRemote = (_config.SftpRemotePath ?? "/").Replace('\\', '/').TrimEnd('/');
+            var baseSegments = baseRemote.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var seg in baseSegments)
+            {
+                if (seg == "..")
+                    throw new UnauthorizedAccessException($"Path traversal blocked in SFTP remote path '{_config.SftpRemotePath}'.");
+            }
             if (string.IsNullOrEmpty(baseRemote) || baseRemote == "/") baseRemote = "";
             else if (!baseRemote.StartsWith("/", StringComparison.Ordinal)) baseRemote = "/" + baseRemote;
 
@@ -291,10 +315,18 @@ namespace FtpSysPro.Core.Destinations
             {
                 EnsureDirectoryResolvedLocked(client, parentDir, cancellationToken);
 
-                using (var src = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan))
-                using (var dest = client.OpenWrite(resolved))
+                try
                 {
-                    CopyWithCancellationAndProgress(src, dest, progress, cancellationToken);
+                    using (var src = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan))
+                    using (var dest = client.Create(resolved))
+                    {
+                        CopyWithCancellationAndProgress(src, dest, progress, cancellationToken);
+                    }
+                }
+                catch
+                {
+                    try { if (client.IsConnected && client.Exists(resolved)) client.DeleteFile(resolved); } catch { }
+                    throw;
                 }
             }, cancellationToken), cancellationToken);
         }
@@ -312,9 +344,17 @@ namespace FtpSysPro.Core.Destinations
             {
                 EnsureDirectoryResolvedLocked(client, parentDir, cancellationToken);
 
-                using (var dest = client.OpenWrite(resolved))
+                try
                 {
-                    CopyWithCancellationAndProgress(sourceStream, dest, progress, cancellationToken);
+                    using (var dest = client.Create(resolved))
+                    {
+                        CopyWithCancellationAndProgress(sourceStream, dest, progress, cancellationToken);
+                    }
+                }
+                catch
+                {
+                    try { if (client.IsConnected && client.Exists(resolved)) client.DeleteFile(resolved); } catch { }
+                    throw;
                 }
             }, cancellationToken), cancellationToken);
         }
@@ -424,8 +464,17 @@ namespace FtpSysPro.Core.Destinations
                 {
                     client.DeleteDirectory(resolved);
                 }
-                _createdDirectories.Remove(resolved);
+                InvalidateDirectoryCacheLocked(resolved);
             }, cancellationToken), cancellationToken);
+        }
+
+        private void InvalidateDirectoryCacheLocked(string resolvedPath)
+        {
+            if (string.IsNullOrEmpty(resolvedPath)) return;
+            var prefix = resolvedPath.TrimEnd('/') + "/";
+            _createdDirectories.RemoveWhere(d =>
+                string.Equals(d, resolvedPath, StringComparison.Ordinal) ||
+                d.StartsWith(prefix, StringComparison.Ordinal));
         }
 
         private static void DeleteDirectoryRecursive(SftpClient client, string path, CancellationToken cancellationToken)
@@ -471,6 +520,7 @@ namespace FtpSysPro.Core.Destinations
                     client.DeleteFile(resolvedNew);
 
                 client.RenameFile(resolvedOld, resolvedNew);
+                InvalidateDirectoryCacheLocked(resolvedOld);
             }, cancellationToken), cancellationToken);
         }
 

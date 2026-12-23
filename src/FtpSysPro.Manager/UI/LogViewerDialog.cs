@@ -261,7 +261,7 @@ namespace FtpSysPro.Manager.UI
             };
             txtSearch.TextChanged += (s, e) =>
             {
-                if (_isLoading || _isSearchPlaceholderActive) return;
+                if (_isSearchPlaceholderActive) return;
                 _searchTimer.Stop();
                 _searchTimer.Start();
             };
@@ -588,7 +588,8 @@ namespace FtpSysPro.Manager.UI
 
         private async System.Threading.Tasks.Task LoadCurrentLogAsync(bool appendOnly)
         {
-            if (_isLoading || IsDisposed || Disposing) return;
+            if (IsDisposed || Disposing) return;
+            if (appendOnly && _isLoading) return;
             if (string.IsNullOrEmpty(_activeFilePath) || !File.Exists(_activeFilePath))
                 return;
 

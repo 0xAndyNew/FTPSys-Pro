@@ -19,6 +19,7 @@ namespace FtpSysPro.Core.Engine
     {
         public List<ScannedFile> Files { get; set; } = new List<ScannedFile>();
         public List<string> Warnings { get; set; } = new List<string>();
+        public List<string> MissingSourceDirectories { get; set; } = new List<string>();
         public long TotalSizeBytes { get; set; }
     }
 
@@ -57,12 +58,26 @@ namespace FtpSysPro.Core.Engine
             var compiledPatterns = CompilePatterns(excludePatterns);
 
             var validRoots = new List<string>();
+            var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (sourceDirectories != null)
             {
                 foreach (var dir in sourceDirectories)
                 {
-                    if (!string.IsNullOrWhiteSpace(dir))
-                        validRoots.Add(dir.Trim());
+                    if (string.IsNullOrWhiteSpace(dir)) continue;
+                    var trimmed = dir.Trim();
+                    string dedupKey;
+                    try
+                    {
+                        dedupKey = Path.GetFullPath(trimmed).TrimEnd('\\', '/');
+                    }
+                    catch
+                    {
+                        dedupKey = trimmed.TrimEnd('\\', '/');
+                    }
+                    if (seenRoots.Add(dedupKey))
+                    {
+                        validRoots.Add(trimmed);
+                    }
                 }
             }
 
@@ -111,6 +126,7 @@ namespace FtpSysPro.Core.Engine
 
                 if (!Directory.Exists(scanRoot))
                 {
+                    result.MissingSourceDirectories.Add(root);
                     result.Warnings.Add($"Source directory does not exist or is inaccessible: {root}");
                     continue;
                 }

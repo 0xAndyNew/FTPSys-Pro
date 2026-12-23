@@ -144,6 +144,10 @@ namespace FtpSysPro.Core.Config
                 try
                 {
                     mutex = AcquireCrossProcessMutex(out acquired);
+                    if (mutex != null && !acquired)
+                    {
+                        throw new TimeoutException("Timed out waiting for cross-process configuration lock.");
+                    }
                     return func();
                 }
                 finally
@@ -310,20 +314,28 @@ namespace FtpSysPro.Core.Config
                 throw new IOException("Unable to read configuration file due to concurrent access: " + lastIoError.Message, lastIoError);
             }
 
-            return new AppConfig();
+            throw new InvalidDataException($"Configuration file '{_configFilePath}' and its backup could not be parsed. Refusing to overwrite with an empty configuration.");
         }
 
         private static AppConfig TryReadConfigFile(string path)
         {
-            try
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                var json = ReadAllTextShared(path);
-                return JsonConvert.DeserializeObject<AppConfig>(json, DeserializeSettings);
+                try
+                {
+                    var json = ReadAllTextShared(path);
+                    return JsonConvert.DeserializeObject<AppConfig>(json, DeserializeSettings);
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(50 * (attempt + 1));
+                }
+                catch
+                {
+                    return null;
+                }
             }
-            catch
-            {
-                return null;
-            }
+            return null;
         }
 
         public void SaveConfig(AppConfig config)
@@ -371,6 +383,30 @@ namespace FtpSysPro.Core.Config
                 var file = GetSafeChildPath(jobHistDir, $"{result.StartTimeUtc:yyyyMMdd_HHmmss}_{safeRunId}.json");
                 var json = JsonConvert.SerializeObject(result, Formatting.Indented);
                 WriteAtomic(file, json, createBackup: false);
+
+                // Enforce KeepHistoryRecords cap so history directory never grows unbounded
+                try
+                {
+                    int maxKeep = 500;
+                    if (File.Exists(_configFilePath))
+                    {
+                        var cfg = TryReadConfigFile(_configFilePath);
+                        if (cfg?.Settings != null && cfg.Settings.KeepHistoryRecords > 0)
+                            maxKeep = Math.Max(20, cfg.Settings.KeepHistoryRecords);
+                    }
+
+                    var allHistFiles = Directory.GetFiles(jobHistDir, "*.json");
+                    if (allHistFiles.Length > maxKeep)
+                    {
+                        Array.Sort(allHistFiles, StringComparer.OrdinalIgnoreCase);
+                        int toRemove = allHistFiles.Length - maxKeep;
+                        for (int i = 0; i < toRemove; i++)
+                        {
+                            try { File.Delete(allHistFiles[i]); } catch { }
+                        }
+                    }
+                }
+                catch { }
             });
         }
 
@@ -467,11 +503,16 @@ namespace FtpSysPro.Core.Config
                     try { Directory.Delete(jobHistDir, true); } catch { }
                 }
 
-                // 2. Clear job-specific log
+                // 2. Clear job-specific log and rotated .old log
                 var logPath = GetSafeChildPath(JobLogsDirectory, $"{safeId}.log");
                 if (File.Exists(logPath))
                 {
                     try { File.Delete(logPath); } catch { }
+                }
+                var oldLogPath = logPath + ".old";
+                if (File.Exists(oldLogPath))
+                {
+                    try { File.Delete(oldLogPath); } catch { }
                 }
 
                 // 3. Clear catalog manifests
@@ -525,6 +566,17 @@ namespace FtpSysPro.Core.Config
                         foreach (var file in Directory.GetFiles(JobLogsDirectory, "*.log"))
                         {
                             var fileJobId = Path.GetFileNameWithoutExtension(file);
+                            if (!activeSet.Contains(fileJobId))
+                            {
+                                try { File.Delete(file); } catch { }
+                            }
+                        }
+                        foreach (var file in Directory.GetFiles(JobLogsDirectory, "*.log.old"))
+                        {
+                            var name = Path.GetFileName(file);
+                            var fileJobId = name.EndsWith(".log.old", StringComparison.OrdinalIgnoreCase)
+                                ? name.Substring(0, name.Length - ".log.old".Length)
+                                : Path.GetFileNameWithoutExtension(file);
                             if (!activeSet.Contains(fileJobId))
                             {
                                 try { File.Delete(file); } catch { }

@@ -245,7 +245,7 @@ namespace FtpSysPro.Core.Engine
                 token.ThrowIfCancellationRequested();
                 var path = NormalizeRestoreFilePath(entry.RelativePath);
                 var target = EnsureWithinTargetDirectory(targetDirectory, entry.RelativePath);
-                EnsureNoRestoreLinks(target);
+                EnsureNoRestoreLinks(targetDirectory, target);
                 if (options.OverwriteExisting || !File.Exists(target))
                 {
                     var storedPath = string.IsNullOrEmpty(entry.StoredRelativePath)
@@ -268,9 +268,14 @@ namespace FtpSysPro.Core.Engine
 
                         token.ThrowIfCancellationRequested();
                         if (options.OverwriteExisting && File.Exists(target))
-                            File.Replace(staged, target, null);
+                        {
+                            Compression.ZipArchiveHelper.ClearReadOnlyAttribute(target);
+                            File.Replace(staged, target, null, ignoreMetadataErrors: true);
+                        }
                         else
+                        {
                             File.Move(staged, target);
+                        }
                         result.RestoredFiles++;
                         result.RestoredBytes += entry.SizeBytes;
                     }

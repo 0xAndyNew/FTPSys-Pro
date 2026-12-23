@@ -324,6 +324,29 @@ namespace FtpSysPro.Core.Engine
             }
         }
 
+        private static void ValidateSafeRestoreTarget(string canonicalTargetDir)
+        {
+            var normalized = canonicalTargetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var protectedRoots = new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+            };
+
+            foreach (var root in protectedRoots)
+            {
+                if (string.IsNullOrWhiteSpace(root)) continue;
+                var cleanRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (normalized.Equals(cleanRoot, StringComparison.OrdinalIgnoreCase) ||
+                    normalized.StartsWith(cleanRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException(
+                        $"Không cho phép phục hồi dữ liệu trực tiếp vào thư mục hệ thống '{cleanRoot}'. Vui lòng chọn thư mục đích khác.");
+                }
+            }
+        }
+
         private async Task<RestoreResult> RestoreFromDestinationInternalAsync(
             IDestination destination,
             string remoteRoot,
@@ -345,6 +368,17 @@ namespace FtpSysPro.Core.Engine
             }
 
             var canonicalTargetDir = Path.GetFullPath(options.TargetDirectory);
+            try
+            {
+                ValidateSafeRestoreTarget(canonicalTargetDir);
+            }
+            catch (Exception ex)
+            {
+                result.Success = false;
+                result.Message = ex.Message;
+                result.Errors.Add(ex.Message);
+                return result;
+            }
             bool selectsVersions = options.SelectedFileVersions?.Count > 0;
             if (!selectsVersions && (options.SelectedFiles?.Count ?? 0) == 0 && !Directory.Exists(canonicalTargetDir))
             {
@@ -419,15 +453,16 @@ namespace FtpSysPro.Core.Engine
                         var candidatePaths = new List<string>();
                         if (!string.IsNullOrEmpty(set.RelativeLocation))
                         {
-                            candidatePaths.Add(string.IsNullOrEmpty(remoteRoot)
-                                ? $"{set.RelativeLocation}/{archiveName}"
-                                : $"{remoteRoot}/{set.RelativeLocation}/{archiveName}");
+                            candidatePaths.Add($"{set.RelativeLocation.TrimEnd('/')}/{archiveName}");
                         }
                         if (!string.IsNullOrEmpty(remoteRoot))
                         {
-                            candidatePaths.Add($"{remoteRoot}/{archiveName}");
+                            var rootCandidate = $"{remoteRoot.TrimEnd('/')}/{archiveName}";
+                            if (!candidatePaths.Contains(rootCandidate, StringComparer.OrdinalIgnoreCase))
+                                candidatePaths.Add(rootCandidate);
                         }
-                        candidatePaths.Add(archiveName);
+                        if (!candidatePaths.Contains(archiveName, StringComparer.OrdinalIgnoreCase))
+                            candidatePaths.Add(archiveName);
 
                         string remoteZip = null;
                         foreach (var path in candidatePaths)
@@ -479,18 +514,49 @@ namespace FtpSysPro.Core.Engine
                                     continue;
 
                                 var localFile = EnsureWithinTargetDirectory(canonicalTargetDir, f.RelativePath);
+                                EnsureNoRestoreLinks(canonicalTargetDir, localFile);
                                 var remoteFile = $"{remoteDir}/{f.RelativePath.Replace('\\', '/')}";
 
                                 if (!options.OverwriteExisting && File.Exists(localFile)
                                     && restoredPaths?.Contains(localFile) != true)
                                     continue;
 
-                                await RetryHelper.ExecuteWithRetryAsync(
-                                    () => destination.DownloadFileAsync(remoteFile, localFile, null, cancellationToken),
-                                    3,
-                                    2000,
-                                    null,
-                                    cancellationToken);
+                                var localParent = Path.GetDirectoryName(localFile);
+                                if (!string.IsNullOrEmpty(localParent) && !Directory.Exists(localParent))
+                                    Directory.CreateDirectory(localParent);
+
+                                var stagedFile = Path.Combine(localParent, ".ftpsyspro-restore-" + Guid.NewGuid().ToString("N"));
+                                try
+                                {
+                                    await RetryHelper.ExecuteWithRetryAsync(
+                                        () => destination.DownloadFileAsync(remoteFile, stagedFile, null, cancellationToken),
+                                        3,
+                                        2000,
+                                        null,
+                                        cancellationToken);
+
+                                    if (!string.IsNullOrEmpty(f.Sha256))
+                                    {
+                                        var actualSha = ChecksumVerifier.ComputeSha256(stagedFile, cancellationToken);
+                                        if (!ChecksumVerifier.VerifyChecksum(f.Sha256, actualSha))
+                                            throw new InvalidDataException($"SHA-256 verification failed for '{f.RelativePath}'.");
+                                    }
+
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    if (File.Exists(localFile))
+                                    {
+                                        ZipArchiveHelper.ClearReadOnlyAttribute(localFile);
+                                        File.Replace(stagedFile, localFile, null, ignoreMetadataErrors: true);
+                                    }
+                                    else
+                                    {
+                                        File.Move(stagedFile, localFile);
+                                    }
+                                }
+                                finally
+                                {
+                                    try { if (File.Exists(stagedFile)) File.Delete(stagedFile); } catch { }
+                                }
 
                                 restoredPaths?.Add(localFile);
                                 result.RestoredFiles++;
@@ -521,6 +587,7 @@ namespace FtpSysPro.Core.Engine
                                 continue;
 
                             var deletedFull = EnsureWithinTargetDirectory(canonicalTargetDir, deletedRel);
+                            EnsureNoRestoreLinks(canonicalTargetDir, deletedFull);
                             if (File.Exists(deletedFull) && (options.OverwriteExisting || restoredPaths?.Contains(deletedFull) == true))
                             {
                                 try
@@ -779,15 +846,39 @@ namespace FtpSysPro.Core.Engine
                     }
 
                     var localTarget = EnsureWithinTargetDirectory(targetDir, childRel.Replace('/', '\\'));
+                    EnsureNoRestoreLinks(targetDir, localTarget);
                     if (!overwriteExisting && File.Exists(localTarget) && restoredPaths?.Contains(localTarget) != true)
                         continue;
 
-                    await RetryHelper.ExecuteWithRetryAsync(
-                        () => destination.DownloadFileAsync(item.FullPath, localTarget, null, cancellationToken),
-                        3,
-                        2000,
-                        null,
-                        cancellationToken);
+                    var localParent = Path.GetDirectoryName(localTarget);
+                    if (!string.IsNullOrEmpty(localParent) && !Directory.Exists(localParent))
+                        Directory.CreateDirectory(localParent);
+
+                    var stagedTarget = Path.Combine(localParent, ".ftpsyspro-restore-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        await RetryHelper.ExecuteWithRetryAsync(
+                            () => destination.DownloadFileAsync(item.FullPath, stagedTarget, null, cancellationToken),
+                            3,
+                            2000,
+                            null,
+                            cancellationToken);
+
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (File.Exists(localTarget))
+                        {
+                            ZipArchiveHelper.ClearReadOnlyAttribute(localTarget);
+                            File.Replace(stagedTarget, localTarget, null, ignoreMetadataErrors: true);
+                        }
+                        else
+                        {
+                            File.Move(stagedTarget, localTarget);
+                        }
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(stagedTarget)) File.Delete(stagedTarget); } catch { }
+                    }
 
                     restoredPaths?.Add(localTarget);
                     result.RestoredFiles++;

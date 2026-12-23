@@ -779,7 +779,9 @@ namespace FtpSysPro.Manager.UI
 
         private async Task LoadCurrentLogAsync(bool appendOnly)
         {
-            if (_isLoading || IsDisposed || Disposing) return;
+            if (IsDisposed || Disposing) return;
+            // Only skip background auto-refresh ticks while busy; explicit job/filter/search loads must always supersede stale loads
+            if (appendOnly && _isLoading) return;
 
             if (!_isCustomFileMode && _currentJob == null)
             {

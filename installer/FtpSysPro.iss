@@ -3,7 +3,7 @@
 
 #define MyAppName "FTPSys Pro"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.8"
+  #define MyAppVersion "1.4.9"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish\win-x64"
@@ -56,7 +56,7 @@ Type: files; Name: "{app}\FtpSysPro.Service.exe.config"
 
 [Files]
 ; Self-contained .NET 8 (win-x64) output containing Core, Service, Manager, and shared .NET 8 runtime
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml"; Flags: replacesameversion recursesubdirs createallsubdirs
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.xml"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
@@ -98,7 +98,7 @@ begin
     Result := (ResultCode = 0);
 end;
 
-// Stop FtpSysProService and wait up to 20 seconds for the service executable to fully exit
+// Stop FtpSysProService and wait up to 35 seconds so graceful OnStop (20s job cancel + IPC/log flush) completes cleanly
 procedure StopServiceAndWait();
 var
   ResultCode: Integer;
@@ -107,7 +107,7 @@ begin
   Exec('sc.exe', 'stop FtpSysProService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   Attempts := 0;
-  while (Attempts < 40) and IsProcessRunning('{#MyServiceExeName}') do
+  while (Attempts < 70) and IsProcessRunning('{#MyServiceExeName}') do
   begin
     Sleep(500);
     Attempts := Attempts + 1;

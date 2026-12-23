@@ -194,7 +194,7 @@ namespace FtpSysPro.Core.Engine
                         throw new InvalidDataException($"The selected file '{relativePath}' does not match its ZIP entry.");
 
                     var target = EnsureWithinTargetDirectory(targetDirectory, relativePath.Replace('/', '\\'));
-                    EnsureNoRestoreLinks(target);
+                    EnsureNoRestoreLinks(targetDirectory, target);
                     if (!overwrite && File.Exists(target)) continue;
                     var parent = Path.GetDirectoryName(target);
                     Directory.CreateDirectory(parent);
@@ -223,9 +223,14 @@ namespace FtpSysPro.Core.Engine
                             ? file.LastWriteTimeUtc : entry.DateTime.ToUniversalTime());
                         token.ThrowIfCancellationRequested();
                         if (overwrite && File.Exists(target))
-                            File.Replace(staged, target, null);
+                        {
+                            Compression.ZipArchiveHelper.ClearReadOnlyAttribute(target);
+                            File.Replace(staged, target, null, ignoreMetadataErrors: true);
+                        }
                         else
+                        {
                             File.Move(staged, target);
+                        }
                         result.RestoredFiles++;
                         result.RestoredBytes += entry.Size;
                         progress?.Report(new JobProgressInfo { CurrentPhase = "Restoring", CurrentFile = relativePath,
@@ -264,14 +269,12 @@ namespace FtpSysPro.Core.Engine
             return string.Join("/", parts);
         }
 
-        private static void EnsureNoRestoreLinks(string path)
+        private static void EnsureNoRestoreLinks(string targetDirectory, string path)
         {
-            for (var current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
-            {
-                if ((File.Exists(current) || Directory.Exists(current))
-                    && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException($"Cannot restore through a linked path '{current}'.");
-            }
+            var rootWithSep = Path.GetFullPath(targetDirectory);
+            if (!rootWithSep.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                rootWithSep += Path.DirectorySeparatorChar;
+            Compression.ZipArchiveHelper.EnsureNoReparsePointsUnderTarget(rootWithSep, path);
         }
     }
 }

@@ -391,10 +391,13 @@ namespace FtpSysPro.Manager.UI
                 {
                     _selectAllRoot = false;
                     foreach (var file in _snapshot)
-                        _selected.Add(file.Key, file.Value);
+                        _selected[file.Key] = file.Value;
                 }
+                string activeFilter = _isPlaceholderActive ? string.Empty : (txtSearch?.Text ?? string.Empty).Trim();
                 foreach (var file in item.GetFiles())
                 {
+                    if (activeFilter.Length > 0 && file.Path.IndexOf(activeFilter, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
                     if (isChecked)
                         _selected[file.Path] = file;
                     else if (IsSelected(file))

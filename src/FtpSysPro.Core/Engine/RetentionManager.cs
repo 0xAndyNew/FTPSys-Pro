@@ -68,13 +68,20 @@ namespace FtpSysPro.Core.Engine
                 {
                     try
                     {
+                        var expectedSetId = item.Name.Substring(0, item.Name.Length - ".manifest.json".Length);
                         using (var stream = await _destination.OpenReadStreamAsync(item.FullPath, cancellationToken))
                         using (var reader = new StreamReader(stream))
                         {
                             var json = await reader.ReadToEndAsync();
                             var m = JsonConvert.DeserializeObject<BackupSetManifest>(json);
-                            if (m != null && !manifests.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
+                            if (m != null &&
+                                IsSafeSingleSegmentName(m.BackupSetId) &&
+                                string.Equals(m.BackupSetId, expectedSetId, StringComparison.OrdinalIgnoreCase) &&
+                                (string.IsNullOrEmpty(m.ArchiveFileName) || IsSafeSingleSegmentName(m.ArchiveFileName)) &&
+                                !manifests.Any(x => x.BackupSetId.Equals(m.BackupSetId, StringComparison.OrdinalIgnoreCase)))
+                            {
                                 manifests.Add(m);
+                            }
                         }
                     }
                     catch { }
@@ -168,6 +175,7 @@ namespace FtpSysPro.Core.Engine
             var chronological = manifests
                 .OrderBy(m => m.CreatedUtc)
                 .ThenBy(m => m.BackupType == BackupType.Full ? 0 : 1)
+                .ThenBy(m => ParseSetSequenceNumber(m.BackupSetId))
                 .ThenBy(m => m.BackupSetId, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
@@ -185,12 +193,11 @@ namespace FtpSysPro.Core.Engine
                 }
                 else
                 {
-                    if (string.IsNullOrEmpty(m.BaseFullBackupSetId) || !knownFullIds.Contains(m.BaseFullBackupSetId))
+                    // Only infer BaseFullBackupSetId when missing (zero-pollute discovery).
+                    // Never re-parent an orphaned incremental whose known BaseFull was already deleted onto an older unrelated Full!
+                    if (string.IsNullOrEmpty(m.BaseFullBackupSetId) && !string.IsNullOrEmpty(currentFullId))
                     {
-                        if (!string.IsNullOrEmpty(currentFullId))
-                        {
-                            m.BaseFullBackupSetId = currentFullId;
-                        }
+                        m.BaseFullBackupSetId = currentFullId;
                     }
                 }
             }
@@ -253,10 +260,24 @@ namespace FtpSysPro.Core.Engine
                 }
             }
 
+            // Delete Incrementals newest-to-oldest FIRST, and Base Full LAST so an interrupted deletion
+            // never deletes a Full while leaving broken orphaned Incrementals behind.
+            var orderedDeletions = setsToDelete
+                .OrderBy(m => m.BackupType == BackupType.Full ? 1 : 0)
+                .ThenByDescending(m => m.CreatedUtc)
+                .ThenByDescending(m => ParseSetSequenceNumber(m.BackupSetId))
+                .ToList();
+
             int deletedCount = 0;
-            foreach (var set in setsToDelete)
+            foreach (var set in orderedDeletions)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                if (!IsSafeSingleSegmentName(set.BackupSetId))
+                {
+                    Log.Warning("[RetentionManager] Blocked unsafe BackupSetId '{BackupSetId}' during pruning under '{Root}'", set.BackupSetId, jobRemoteRoot);
+                    continue;
+                }
 
                 try
                 {
@@ -265,6 +286,11 @@ namespace FtpSysPro.Core.Engine
                         var archiveName = string.IsNullOrEmpty(set.ArchiveFileName)
                             ? $"{set.BackupSetId}.zip"
                             : set.ArchiveFileName;
+                        if (!IsSafeSingleSegmentName(archiveName))
+                        {
+                            Log.Warning("[RetentionManager] Blocked unsafe ArchiveFileName '{Archive}' during pruning under '{Root}'", archiveName, jobRemoteRoot);
+                            continue;
+                        }
                         var zipPath = $"{jobRemoteRoot}/{archiveName}";
                         var manifestPath = $"{jobRemoteRoot}/{set.BackupSetId}.manifest.json";
                         await _destination.DeleteFileAsync(zipPath, cancellationToken);
@@ -284,6 +310,10 @@ namespace FtpSysPro.Core.Engine
 
                     deletedCount++;
                 }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     Log.Warning(ex, "[RetentionManager] Failed to prune backup set '{BackupSetId}' under '{Root}'", set.BackupSetId, jobRemoteRoot);
@@ -291,6 +321,26 @@ namespace FtpSysPro.Core.Engine
             }
 
             return deletedCount;
+        }
+
+        private static bool IsSafeSingleSegmentName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            if (name == "." || name == "..") return false;
+            if (name.Contains("/") || name.Contains("\\") || name.Contains("..")) return false;
+            return string.Equals(Path.GetFileName(name), name, StringComparison.Ordinal);
+        }
+
+        private static int ParseSetSequenceNumber(string backupSetId)
+        {
+            if (string.IsNullOrEmpty(backupSetId)) return 1;
+            var match = System.Text.RegularExpressions.Regex.Match(
+                backupSetId,
+                @"_\d{8}_\d{6}_(\d+)_(FULL|INCR)$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (match.Success && int.TryParse(match.Groups[1].Value, out int seq))
+                return seq;
+            return 1;
         }
     }
 }

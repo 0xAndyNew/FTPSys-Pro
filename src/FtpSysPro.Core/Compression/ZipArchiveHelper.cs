@@ -15,6 +15,12 @@ namespace FtpSysPro.Core.Compression
         public long BytesExtracted { get; set; }
     }
 
+    public class ZipCreateResult
+    {
+        public Dictionary<string, long> ArchivedFileSizes { get; } = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        public long TotalUncompressedBytes { get; set; }
+    }
+
     public static class ZipArchiveHelper
     {
         static ZipArchiveHelper()
@@ -34,6 +40,19 @@ namespace FtpSysPro.Core.Compression
             CancellationToken cancellationToken = default,
             List<string> warnings = null)
         {
+            CreateZipArchiveWithStats(outputZipPath, files, compressionLevel, password, progress, cancellationToken, warnings);
+        }
+
+        public static ZipCreateResult CreateZipArchiveWithStats(
+            string outputZipPath,
+            IEnumerable<Engine.ScannedFile> files,
+            int compressionLevel = 5,
+            string password = null,
+            IProgress<long> progress = null,
+            CancellationToken cancellationToken = default,
+            List<string> warnings = null)
+        {
+            var createResult = new ZipCreateResult();
             var dir = Path.GetDirectoryName(outputZipPath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
@@ -93,11 +112,13 @@ namespace FtpSysPro.Core.Compression
                         }
 
                         zipStream.PutNextEntry(newEntry);
+                        long entryBytesWritten = 0;
                         int bytesRead;
                         while ((bytesRead = fileStream.Read(buffer, 0, buffer.Length)) > 0)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             zipStream.Write(buffer, 0, bytesRead);
+                            entryBytesWritten += bytesRead;
                             totalBytesWritten += bytesRead;
 
                             if (progress != null &&
@@ -110,6 +131,7 @@ namespace FtpSysPro.Core.Compression
                             }
                         }
                         zipStream.CloseEntry();
+                        createResult.ArchivedFileSizes[file.RelativePath] = entryBytesWritten;
                     }
                 }
 
@@ -120,7 +142,10 @@ namespace FtpSysPro.Core.Compression
 
                 zipStream.IsStreamOwner = true;
                 zipStream.Finish();
+                createResult.TotalUncompressedBytes = totalBytesWritten;
             }
+
+            return createResult;
         }
 
         public static void ExtractZipArchive(
@@ -251,6 +276,8 @@ namespace FtpSysPro.Core.Compression
                         throw new InvalidOperationException($"Zip Slip detected in entry '{entry.Name}'");
                     }
 
+                    EnsureNoReparsePointsUnderTarget(fullTargetDir, fullDestPath);
+
                     if (!overwriteExisting && File.Exists(fullDestPath) && restoredPaths?.Contains(fullDestPath) != true)
                         continue;
 
@@ -258,36 +285,60 @@ namespace FtpSysPro.Core.Compression
                     if (!string.IsNullOrEmpty(entryDir) && !Directory.Exists(entryDir))
                         Directory.CreateDirectory(entryDir);
 
-                    using (var zipStream = zipFile.GetInputStream(entry))
-                    using (var outFs = new FileStream(fullDestPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    var stagedPath = Path.Combine(entryDir, ".ftpsyspro-extract-" + Guid.NewGuid().ToString("N"));
+                    try
                     {
-                        int bytesRead;
-                        while ((bytesRead = zipStream.Read(buffer, 0, buffer.Length)) > 0)
+                        using (var zipStream = zipFile.GetInputStream(entry))
+                        using (var outFs = new FileStream(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            outFs.Write(buffer, 0, bytesRead);
-                            totalExtracted += bytesRead;
-
-                            if (progress != null &&
-                                (totalExtracted - lastReported >= ProgressReportByteThreshold ||
-                                 sw.ElapsedMilliseconds - lastReportMs >= ProgressReportIntervalMs))
+                            int bytesRead;
+                            while ((bytesRead = zipStream.Read(buffer, 0, buffer.Length)) > 0)
                             {
-                                lastReported = totalExtracted;
-                                lastReportMs = sw.ElapsedMilliseconds;
-                                progress.Report(totalExtracted);
+                                cancellationToken.ThrowIfCancellationRequested();
+                                outFs.Write(buffer, 0, bytesRead);
+                                totalExtracted += bytesRead;
+
+                                if (progress != null &&
+                                    (totalExtracted - lastReported >= ProgressReportByteThreshold ||
+                                     sw.ElapsedMilliseconds - lastReportMs >= ProgressReportIntervalMs))
+                                {
+                                    lastReported = totalExtracted;
+                                    lastReportMs = sw.ElapsedMilliseconds;
+                                    progress.Report(totalExtracted);
+                                }
                             }
                         }
+
+                        try
+                        {
+                            File.SetLastWriteTimeUtc(stagedPath, entry.DateTime.ToUniversalTime());
+                        }
+                        catch { }
+
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (File.Exists(fullDestPath))
+                        {
+                            ClearReadOnlyAttribute(fullDestPath);
+                            File.Replace(stagedPath, fullDestPath, null, ignoreMetadataErrors: true);
+                        }
+                        else
+                        {
+                            File.Move(stagedPath, fullDestPath);
+                        }
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            if (File.Exists(stagedPath))
+                                File.Delete(stagedPath);
+                        }
+                        catch { }
                     }
 
                     restoredPaths?.Add(fullDestPath);
                     stats.FilesExtracted++;
                     stats.BytesExtracted = totalExtracted;
-
-                    try
-                    {
-                        File.SetLastWriteTimeUtc(fullDestPath, entry.DateTime.ToUniversalTime());
-                    }
-                    catch { }
                 }
 
                 if (progress != null && totalExtracted != lastReported)
@@ -297,6 +348,34 @@ namespace FtpSysPro.Core.Compression
             }
 
             return stats;
+        }
+
+        internal static void EnsureNoReparsePointsUnderTarget(string canonicalTargetDirWithSep, string candidateFullPath)
+        {
+            var rootNoSep = canonicalTargetDirWithSep.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var current = Path.GetFullPath(candidateFullPath);
+            while (!string.IsNullOrEmpty(current) &&
+                   !current.Equals(rootNoSep, StringComparison.OrdinalIgnoreCase) &&
+                   current.StartsWith(canonicalTargetDirWithSep, StringComparison.OrdinalIgnoreCase))
+            {
+                if ((File.Exists(current) || Directory.Exists(current)) &&
+                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new IOException($"Cannot restore through a linked path '{current}'.");
+                }
+                current = Path.GetDirectoryName(current);
+            }
+        }
+
+        internal static void ClearReadOnlyAttribute(string filePath)
+        {
+            try
+            {
+                var attrs = File.GetAttributes(filePath);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(filePath, attrs & ~FileAttributes.ReadOnly);
+            }
+            catch { }
         }
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -10,13 +11,18 @@ namespace FtpSysPro.Core.Destinations
 {
     public class LocalDestination : IDestination
     {
+        // Process-wide UNC share ref-count so concurrent jobs sharing the same UNC share
+        // never tear down each other's active SMB session on Dispose().
+        private static readonly object SharedUncLock = new object();
+        private static readonly Dictionary<string, int> SharedUncRefCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
         private readonly string _basePath;
         private readonly string _basePathWithSep;
         private readonly string _uncUsername;
         private readonly string _uncPassword;
         private readonly string _uncShareRoot;
         private readonly object _uncLock = new object();
-        private bool _uncConnected;
+        private volatile bool _uncConnected;
         private bool _uncOwnedByUs;
         private int _disposed;
 
@@ -61,26 +67,38 @@ namespace FtpSysPro.Core.Destinations
             {
                 if (_uncConnected) return;
 
-                var nr = new NETRESOURCE
+                lock (SharedUncLock)
                 {
-                    dwType = RESOURCETYPE_DISK,
-                    lpRemoteName = _uncShareRoot
-                };
+                    if (SharedUncRefCounts.TryGetValue(_uncShareRoot, out int existingRefs) && existingRefs > 0)
+                    {
+                        SharedUncRefCounts[_uncShareRoot] = existingRefs + 1;
+                        _uncConnected = true;
+                        _uncOwnedByUs = true;
+                        return;
+                    }
 
-                int result = WNetAddConnection2(ref nr, _uncPassword, _uncUsername, 0);
-                if (result == 0)
-                {
-                    _uncConnected = true;
-                    _uncOwnedByUs = true;
-                }
-                else if (result == 1219)
-                {
-                    throw new Win32Exception(result,
-                        $"Cannot connect to UNC share '{_uncShareRoot}' with the provided credentials because an existing Windows session to the same server is already open (Error 1219). Disconnect existing shares to this server first.");
-                }
-                else
-                {
-                    throw new Win32Exception(result, $"Failed to connect to UNC share '{_uncShareRoot}' (Win32 error {result}).");
+                    var nr = new NETRESOURCE
+                    {
+                        dwType = RESOURCETYPE_DISK,
+                        lpRemoteName = _uncShareRoot
+                    };
+
+                    int result = WNetAddConnection2(ref nr, _uncPassword, _uncUsername, 0);
+                    if (result == 0)
+                    {
+                        SharedUncRefCounts[_uncShareRoot] = 1;
+                        _uncConnected = true;
+                        _uncOwnedByUs = true;
+                    }
+                    else if (result == 1219)
+                    {
+                        throw new Win32Exception(result,
+                            $"Cannot connect to UNC share '{_uncShareRoot}' with the provided credentials because an existing Windows session to the same server is already open (Error 1219). Disconnect existing shares to this server first.");
+                    }
+                    else
+                    {
+                        throw new Win32Exception(result, $"Failed to connect to UNC share '{_uncShareRoot}' (Win32 error {result}).");
+                    }
                 }
             }
         }
@@ -93,7 +111,7 @@ namespace FtpSysPro.Core.Destinations
             var normalized = relativeOrFullPath.Replace('/', '\\');
             string resolved;
 
-            if (Path.IsPathRooted(normalized))
+            if (Path.IsPathFullyQualified(normalized))
             {
                 resolved = Path.GetFullPath(normalized);
             }
@@ -434,9 +452,8 @@ namespace FtpSysPro.Core.Destinations
                     if (File.Exists(newTarget))
                     {
                         ClearReadOnlyIfExists(newTarget);
-                        File.Delete(newTarget);
                     }
-                    File.Move(oldTarget, newTarget);
+                    File.Move(oldTarget, newTarget, overwrite: true);
                 }
                 else if (Directory.Exists(oldTarget))
                 {
@@ -520,11 +537,22 @@ namespace FtpSysPro.Core.Destinations
             {
                 if (_uncOwnedByUs && !string.IsNullOrEmpty(_uncShareRoot))
                 {
-                    try
+                    lock (SharedUncLock)
                     {
-                        WNetCancelConnection2(_uncShareRoot, 0, false);
+                        if (SharedUncRefCounts.TryGetValue(_uncShareRoot, out int remaining) && remaining > 1)
+                        {
+                            SharedUncRefCounts[_uncShareRoot] = remaining - 1;
+                        }
+                        else
+                        {
+                            SharedUncRefCounts.Remove(_uncShareRoot);
+                            try
+                            {
+                                WNetCancelConnection2(_uncShareRoot, 0, false);
+                            }
+                            catch { }
+                        }
                     }
-                    catch { }
                     _uncOwnedByUs = false;
                     _uncConnected = false;
                 }

@@ -47,7 +47,7 @@ namespace FtpSysPro.Core.Destinations
                 ReadTimeout = 30000,
                 DataConnectionConnectTimeout = 15000,
                 DataConnectionReadTimeout = 30000,
-                RetryAttempts = 3
+                RetryAttempts = 1
             };
 
             if (!_config.FtpValidateCertificate)
@@ -104,6 +104,19 @@ namespace FtpSysPro.Core.Destinations
             }
         }
 
+        private void ResetClientLocked()
+        {
+            _createdDirectories.Clear();
+            try { _client?.Dispose(); } catch { }
+            _client = null;
+        }
+
+        private static bool IsTransportException(Exception ex)
+        {
+            if (ex is OperationCanceledException) return false;
+            return ex is IOException || ex is FluentFTP.Exceptions.FtpException || ex is System.Net.Sockets.SocketException || ex is ObjectDisposedException;
+        }
+
         private async Task ExecuteLockedAsync(Func<AsyncFtpClient, Task> action, CancellationToken cancellationToken)
         {
             await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -111,6 +124,11 @@ namespace FtpSysPro.Core.Destinations
             {
                 var client = await EnsureConnectedLockedAsync(cancellationToken).ConfigureAwait(false);
                 await action(client).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsTransportException(ex))
+            {
+                ResetClientLocked();
+                throw;
             }
             finally
             {
@@ -126,6 +144,11 @@ namespace FtpSysPro.Core.Destinations
                 var client = await EnsureConnectedLockedAsync(cancellationToken).ConfigureAwait(false);
                 return await action(client).ConfigureAwait(false);
             }
+            catch (Exception ex) when (IsTransportException(ex))
+            {
+                ResetClientLocked();
+                throw;
+            }
             finally
             {
                 _semaphore.Release();
@@ -134,6 +157,12 @@ namespace FtpSysPro.Core.Destinations
 
         internal string ResolveRemotePath(string path)
         {
+            if ((_config.FtpRemotePath ?? string.Empty).IndexOfAny(new[] { '\r', '\n' }) >= 0 ||
+                (path ?? string.Empty).IndexOfAny(new[] { '\r', '\n' }) >= 0)
+            {
+                throw new ArgumentException("FTP path cannot contain CR or LF characters.");
+            }
+
             var baseRemote = (_config.FtpRemotePath ?? "/").Replace('\\', '/').TrimEnd('/');
             var baseSegments = baseRemote.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (var seg in baseSegments)
@@ -401,7 +430,9 @@ namespace FtpSysPro.Core.Destinations
                 {
                     var modUtc = item.Modified.Kind == DateTimeKind.Utc
                         ? item.Modified
-                        : DateTime.SpecifyKind(item.Modified, DateTimeKind.Utc);
+                        : item.Modified.Kind == DateTimeKind.Local
+                            ? item.Modified.ToUniversalTime()
+                            : DateTime.SpecifyKind(item.Modified, DateTimeKind.Utc);
 
                     list.Add(new RemoteFileInfo
                     {
@@ -441,15 +472,26 @@ namespace FtpSysPro.Core.Destinations
                     if (listing != null && listing.Length > 0)
                         throw new IOException($"Remote FTP directory '{resolved}' is not empty.");
 
-                    await client.Execute("RMD " + resolved, cancellationToken).ConfigureAwait(false);
+                    var reply = await client.Execute("RMD " + resolved, cancellationToken).ConfigureAwait(false);
+                    if (!reply.Success)
+                        throw new IOException($"Failed to delete remote FTP directory '{resolved}': {reply.Code} {reply.Message}");
                 }
                 else
                 {
                     await client.DeleteDirectory(resolved, FtpListOption.AllFiles, cancellationToken).ConfigureAwait(false);
                 }
 
-                _createdDirectories.Remove(resolved);
+                InvalidateDirectoryCacheLocked(resolved);
             }, cancellationToken);
+        }
+
+        private void InvalidateDirectoryCacheLocked(string resolvedPath)
+        {
+            if (string.IsNullOrEmpty(resolvedPath)) return;
+            var prefix = resolvedPath.TrimEnd('/') + "/";
+            _createdDirectories.RemoveWhere(d =>
+                string.Equals(d, resolvedPath, StringComparison.Ordinal) ||
+                d.StartsWith(prefix, StringComparison.Ordinal));
         }
 
         public Task RenameAsync(string oldPath, string newPath, CancellationToken cancellationToken = default)
@@ -469,6 +511,7 @@ namespace FtpSysPro.Core.Destinations
                     await client.DeleteFile(resolvedNew, cancellationToken).ConfigureAwait(false);
 
                 await client.Rename(resolvedOld, resolvedNew, cancellationToken).ConfigureAwait(false);
+                InvalidateDirectoryCacheLocked(resolvedOld);
             }, cancellationToken);
         }
 

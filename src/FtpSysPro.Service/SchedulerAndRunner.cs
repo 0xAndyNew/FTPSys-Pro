@@ -113,18 +113,22 @@ namespace FtpSysPro.Service
             TaskCompletionSource<bool> nextWaiter = null;
             lock (_gateLock)
             {
+                if (_currentCount > _maxConcurrency)
+                {
+                    // Concurrency limit was lowered while jobs were running: release slot without dropping queued waiters
+                    _currentCount--;
+                    return;
+                }
+
                 while (_waiters.Count > 0)
                 {
                     var node = _waiters.First;
                     _waiters.RemoveFirst();
                     if (!node.Value.Task.IsCompleted)
                     {
-                        if (_currentCount <= _maxConcurrency)
-                        {
-                            // Transfer slot directly to next waiter (_currentCount stays unchanged)
-                            nextWaiter = node.Value;
-                            break;
-                        }
+                        // Transfer slot directly to next waiter (_currentCount stays unchanged)
+                        nextWaiter = node.Value;
+                        break;
                     }
                 }
 
@@ -244,12 +248,14 @@ namespace FtpSysPro.Service
                 PercentComplete = 0
             };
 
-            var runTask = ExecuteJobInternalAsync(job, backupType, cts);
+            var taskRef = new Task[1];
+            var runTask = ExecuteJobInternalAsync(job, backupType, cts, taskRef);
+            taskRef[0] = runTask;
             _activeTasks[job.Id] = runTask;
             return runTask;
         }
 
-        private async Task<BackupRunResult> ExecuteJobInternalAsync(BackupJob job, BackupType backupType, CancellationTokenSource cts)
+        private async Task<BackupRunResult> ExecuteJobInternalAsync(BackupJob job, BackupType backupType, CancellationTokenSource cts, Task[] selfTaskRef)
         {
             bool acquired = false;
             BackupRunResult completion = null;
@@ -305,19 +311,25 @@ namespace FtpSysPro.Service
                     }
                 }
 
-                // Send email notification
-                try
+                // Send email notification (bounded timeout so service shutdown is never stalled by SMTP)
+                if (result.Status != JobExecutionStatus.Cancelled || !cts.IsCancellationRequested)
                 {
-                    var smtp = updatedCfg?.Settings?.Smtp ?? _configStore.LoadConfig().Settings?.Smtp;
-                    if (smtp != null && smtp.Enabled && job.Notification != null && job.Notification.Enabled)
+                    try
                     {
-                        var notifier = new EmailNotifier(smtp);
-                        await notifier.SendJobNotificationAsync(job, result, CancellationToken.None).ConfigureAwait(false);
+                        var smtp = updatedCfg?.Settings?.Smtp ?? _configStore.LoadConfig().Settings?.Smtp;
+                        if (smtp != null && smtp.Enabled && job.Notification != null && job.Notification.Enabled)
+                        {
+                            using (var mailCts = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                            {
+                                var notifier = new EmailNotifier(smtp);
+                                await notifier.SendJobNotificationAsync(job, result, mailCts.Token).ConfigureAwait(false);
+                            }
+                        }
                     }
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning(ex, "[Job '{JobName}'] Không thể gửi email thông báo", job.Name);
+                    catch (Exception ex)
+                    {
+                        Log.Warning(ex, "[Job '{JobName}'] Không thể gửi email thông báo", job.Name);
+                    }
                 }
 
                 if (result.Status == JobExecutionStatus.Failed)
@@ -396,7 +408,15 @@ namespace FtpSysPro.Service
                         });
                     }
                 }
-                _activeTasks.TryRemove(job.Id, out _);
+                if (selfTaskRef != null && selfTaskRef[0] != null)
+                {
+                    ((ICollection<KeyValuePair<string, Task>>)_activeTasks).Remove(
+                        new KeyValuePair<string, Task>(job.Id, selfTaskRef[0]));
+                }
+                else
+                {
+                    _activeTasks.TryRemove(job.Id, out _);
+                }
                 _jobProgress.TryRemove(job.Id, out _);
                 _runningJobs.TryRemove(job.Id, out _);
                 try { cts.Dispose(); } catch { }
@@ -412,6 +432,7 @@ namespace FtpSysPro.Service
         private System.Threading.Timer _timer;
         private int _isChecking;
         private DateTime _lastCheckLocal;
+        private volatile bool _stopped;
         private bool _disposed;
 
         public SchedulerHost(ConfigStore configStore, JobRunner runner)
@@ -422,6 +443,7 @@ namespace FtpSysPro.Service
 
         public void Start()
         {
+            _stopped = false;
             _lastCheckLocal = DateTime.Now;
             RefreshNextRunTimes();
             TriggerMissedCatchUpRuns();
@@ -433,7 +455,25 @@ namespace FtpSysPro.Service
 
         public void Stop()
         {
-            try { _timer?.Change(Timeout.Infinite, 0); } catch { }
+            _stopped = true;
+            var timer = Interlocked.Exchange(ref _timer, null);
+            if (timer != null)
+            {
+                try
+                {
+                    using (var waitHandle = new ManualResetEvent(false))
+                    {
+                        if (timer.Dispose(waitHandle))
+                        {
+                            waitHandle.WaitOne(TimeSpan.FromSeconds(3));
+                        }
+                    }
+                }
+                catch
+                {
+                    try { timer.Dispose(); } catch { }
+                }
+            }
             Log.Information("Scheduler host stopped");
         }
 
@@ -499,11 +539,14 @@ namespace FtpSysPro.Service
 
         private void OnTimerTick(object state)
         {
+            if (_stopped) return;
             if (Interlocked.Exchange(ref _isChecking, 1) == 1)
                 return;
 
             try
             {
+                if (_stopped) return;
+
                 var now = DateTime.Now;
                 var checkFrom = _lastCheckLocal;
 
@@ -519,8 +562,25 @@ namespace FtpSysPro.Service
                 var cfg = _configStore.LoadConfig();
                 if (cfg?.Jobs != null)
                 {
+                    var activeScheduleKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var job in cfg.Jobs.Where(j => j != null))
+                    {
+                        if (job.Schedules != null)
+                        {
+                            foreach (var sched in job.Schedules.Where(s => s != null))
+                                activeScheduleKeys.Add($"{job.Id}|{sched.Id}");
+                        }
+                    }
+
+                    foreach (var existingKey in _lastFiredOccurrence.Keys)
+                    {
+                        if (!activeScheduleKeys.Contains(existingKey))
+                            _lastFiredOccurrence.TryRemove(existingKey, out _);
+                    }
+
                     foreach (var job in cfg.Jobs.Where(j => j != null && j.Enabled))
                     {
+                        if (_stopped) break;
                         if (_runner.IsJobRunning(job.Id) || job.Schedules == null)
                             continue;
 

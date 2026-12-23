@@ -24,6 +24,20 @@ namespace FtpSysPro.Core.Engine
             _destinationFactory = destinationFactory ?? CreateDestination;
         }
 
+        private static string UnprotectRequiredSecret(string protectedValue, string secretLabel)
+        {
+            if (string.IsNullOrEmpty(protectedValue))
+                return string.Empty;
+
+            if (!SecretProtector.TryUnprotect(protectedValue, out var plain, out var err))
+            {
+                throw new InvalidOperationException(
+                    $"Không thể giải mã {secretLabel} (DPAPI). Vui lòng mở cấu hình Job và nhập lại mật khẩu." +
+                    (err != null ? $" ({err.Message})" : string.Empty));
+            }
+            return plain;
+        }
+
         public static IDestination CreateDestination(DestinationConfig config)
         {
             if (config == null) throw new ArgumentNullException(nameof(config));
@@ -31,16 +45,16 @@ namespace FtpSysPro.Core.Engine
             switch (config.Type)
             {
                 case DestinationType.LocalOrUnc:
-                    var uncPass = SecretProtector.Unprotect(config.UncPasswordProtected);
+                    var uncPass = UnprotectRequiredSecret(config.UncPasswordProtected, "mật khẩu UNC");
                     return new LocalDestination(config.LocalPath, config.UncUsername, uncPass);
 
                 case DestinationType.Ftp:
-                    var ftpPass = SecretProtector.Unprotect(config.FtpPasswordProtected);
+                    var ftpPass = UnprotectRequiredSecret(config.FtpPasswordProtected, "mật khẩu FTP");
                     return new FtpDestination(config, ftpPass);
 
                 case DestinationType.Sftp:
-                    var sftpPass = SecretProtector.Unprotect(config.SftpPasswordProtected);
-                    var keyPass = SecretProtector.Unprotect(config.SftpPrivateKeyPassphraseProtected);
+                    var sftpPass = UnprotectRequiredSecret(config.SftpPasswordProtected, "mật khẩu SFTP");
+                    var keyPass = UnprotectRequiredSecret(config.SftpPrivateKeyPassphraseProtected, "mật khẩu SFTP Private Key");
                     return new SftpDestination(config, sftpPass, keyPass);
 
                 default:
@@ -116,6 +130,13 @@ namespace FtpSysPro.Core.Engine
                     : null;
 
                 var scanResult = FileScanner.Scan(job.SourceDirectories, job.ExcludePatterns, cancellationToken, shadowMapper);
+                if (scanResult.MissingSourceDirectories.Count > 0)
+                {
+                    throw new DirectoryNotFoundException(
+                        "Thư mục nguồn không tồn tại hoặc đã bị ngắt kết nối (đã dừng sao lưu để bảo vệ dữ liệu và chuỗi bản cũ): " +
+                        string.Join("; ", scanResult.MissingSourceDirectories));
+                }
+
                 result.ScannedFiles = scanResult.Files.Count;
                 result.ScannedBytes = scanResult.TotalSizeBytes;
                 result.Warnings.AddRange(scanResult.Warnings);
@@ -145,16 +166,22 @@ namespace FtpSysPro.Core.Engine
                             ? previousManifest.BackupSetId
                             : previousManifest.BaseFullBackupSetId;
 
-                        // Verify that the base Full backup still exists on destination so we never produce orphan incrementals
+                        // Verify that BOTH base Full AND latest previous backup still exist on destination
+                        // so we never produce orphan or broken incremental chains
                         bool baseFullExists = await VerifyBackupSetExistsOnDestinationAsync(
                             destination, jobRemoteRoot, baseFullSetId, cancellationToken);
+                        bool previousExists = baseFullExists &&
+                            (string.Equals(previousManifest.BackupSetId, baseFullSetId, StringComparison.OrdinalIgnoreCase) ||
+                             await VerifyBackupSetExistsOnDestinationAsync(destination, jobRemoteRoot, previousManifest.BackupSetId, cancellationToken));
 
-                        if (!baseFullExists)
+                        if (!baseFullExists || !previousExists)
                         {
                             effectiveType = BackupType.Full;
                             previousManifest = null;
                             baseFullSetId = null;
-                            result.Warnings.Add("Base Full backup set is missing on destination. Converting Incremental backup to Full backup.");
+                            result.Warnings.Add(!baseFullExists
+                                ? "Base Full backup set is missing on destination. Converting Incremental backup to Full backup."
+                                : "Previous Incremental backup set is missing on destination. Converting Incremental backup to Full backup.");
                         }
                         else if (job.Retention != null &&
                                  job.Retention.AutoFullAfterIncrementals &&
@@ -315,6 +342,13 @@ namespace FtpSysPro.Core.Engine
                         retryCount,
                         verifySha,
                         cancellationToken);
+                }
+
+                // Guard: never publish an empty backup set or trigger retention pruning when all files failed to transfer
+                if (filesToBackup.Count > 0 && manifest.Files.Count == 0)
+                {
+                    throw new IOException(
+                        $"Không thể sao lưu bất kỳ tệp nào trong số {filesToBackup.Count:N0} tệp cần sao lưu. Đã hủy bản sao lưu để bảo vệ các bản cũ.");
                 }
 
                 // Update actual backed-up counts after skipping any failed single files
@@ -568,9 +602,9 @@ namespace FtpSysPro.Core.Engine
                 progress?.Report(snap);
             });
 
-            await Task.Run(() =>
+            var zipCreateResult = await Task.Run(() =>
             {
-                ZipArchiveHelper.CreateZipArchive(
+                return ZipArchiveHelper.CreateZipArchiveWithStats(
                     localZipPath,
                     files,
                     (int)job.Compression.Level,
@@ -579,6 +613,25 @@ namespace FtpSysPro.Core.Engine
                     cancellationToken,
                     warnings);
             }, cancellationToken);
+
+            // Sync manifest.Files with the exact files archived (remove skipped locked files & update live sizes)
+            if (manifest != null)
+            {
+                manifest.Files.RemoveAll(entry => !zipCreateResult.ArchivedFileSizes.ContainsKey(entry.RelativePath));
+                foreach (var entry in manifest.Files)
+                {
+                    if (zipCreateResult.ArchivedFileSizes.TryGetValue(entry.RelativePath, out var actualSize))
+                    {
+                        entry.SizeBytes = actualSize;
+                    }
+                }
+            }
+
+            if (files.Count > 0 && zipCreateResult.ArchivedFileSizes.Count == 0)
+            {
+                try { if (File.Exists(localZipPath)) File.Delete(localZipPath); } catch { }
+                throw new IOException($"Không thể nén bất kỳ tệp nào trong số {files.Count:N0} tệp (tất cả đều bị khóa hoặc không đọc được).");
+            }
 
             // Compute local SHA-256 before upload
             string localSha = string.Empty;
@@ -730,14 +783,19 @@ namespace FtpSysPro.Core.Engine
                         null,
                         cancellationToken);
 
+                    long actualUploadedBytes = file.SizeBytes;
+                    try { actualUploadedBytes = new FileInfo(file.FullPath).Length; } catch { }
+
+                    var manifestEntry = manifest?.Files.Find(x => x.RelativePath.Equals(file.RelativePath, StringComparison.OrdinalIgnoreCase));
+                    if (manifestEntry != null)
+                    {
+                        manifestEntry.SizeBytes = actualUploadedBytes;
+                        if (verifySha256 && !string.IsNullOrEmpty(localSha))
+                            manifestEntry.Sha256 = localSha;
+                    }
+
                     if (verifySha256 && !string.IsNullOrEmpty(localSha))
                     {
-                        var manifestEntry = manifest?.Files.Find(x => x.RelativePath.Equals(file.RelativePath, StringComparison.OrdinalIgnoreCase));
-                        if (manifestEntry != null)
-                        {
-                            manifestEntry.Sha256 = localSha;
-                        }
-
                         using (var remoteStream = await destination.OpenReadStreamAsync(remotePartialPath, cancellationToken))
                         {
                             var remoteSha = await ChecksumVerifier.ComputeSha256Async(remoteStream, cancellationToken);
@@ -756,7 +814,7 @@ namespace FtpSysPro.Core.Engine
                         null,
                         cancellationToken);
 
-                    totalBytesUploaded += file.SizeBytes;
+                    totalBytesUploaded += actualUploadedBytes;
                 }
                 catch (OperationCanceledException)
                 {

@@ -876,78 +876,138 @@ namespace FtpSysPro.Manager.UI
 
         private async void AddNewJob()
         {
-            EnsureConfig();
-            var newJob = new BackupJob { Name = Strings.DefaultNewJobName(_currentConfig.Jobs.Count + 1) };
-            using (var dlg = new JobEditDialog(newJob, true))
+            try
             {
-                if (dlg.ShowDialog(this) == DialogResult.OK)
+                EnsureConfig();
+                var newJob = new BackupJob { Name = Strings.DefaultNewJobName(_currentConfig.Jobs.Count + 1) };
+                using (var dlg = new JobEditDialog(newJob, true))
                 {
-                    _currentConfig.Jobs.Add(dlg.ResultJob);
-                    await SaveConfigToServiceAsync();
-                    RefreshJobGrid(dlg.ResultJob.Id);
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        _currentConfig.Jobs.Add(dlg.ResultJob);
+                        bool saved = await SaveConfigToServiceAsync();
+                        if (IsDisposed || Disposing) return;
+                        if (!saved)
+                        {
+                            _currentConfig.Jobs.Remove(dlg.ResultJob);
+                            return;
+                        }
+                        RefreshJobGrid(dlg.ResultJob.Id);
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, ex.Message, Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
         private async void EditSelectedJob()
         {
-            EnsureConfig();
-            var job = GetSelectedJob();
-            if (job == null) return;
-
-            using (var dlg = new JobEditDialog(job, false))
+            try
             {
-                if (dlg.ShowDialog(this) == DialogResult.OK)
+                EnsureConfig();
+                var job = GetSelectedJob();
+                if (job == null) return;
+
+                using (var dlg = new JobEditDialog(job, false))
                 {
-                    var idx = _currentConfig.Jobs.FindIndex(j => j.Id == job.Id);
-                    if (idx >= 0)
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
                     {
-                        _currentConfig.Jobs[idx] = dlg.ResultJob;
-                        await SaveConfigToServiceAsync();
-                        RefreshJobGrid(dlg.ResultJob.Id);
+                        var idx = _currentConfig.Jobs.FindIndex(j => j.Id == job.Id);
+                        if (idx >= 0)
+                        {
+                            var previous = _currentConfig.Jobs[idx];
+                            _currentConfig.Jobs[idx] = dlg.ResultJob;
+                            bool saved = await SaveConfigToServiceAsync();
+                            if (IsDisposed || Disposing) return;
+                            if (!saved)
+                            {
+                                _currentConfig.Jobs[idx] = previous;
+                                return;
+                            }
+                            RefreshJobGrid(dlg.ResultJob.Id);
+                        }
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, ex.Message, Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
         private async void CloneSelectedJob()
         {
-            EnsureConfig();
-            var job = GetSelectedJob();
-            if (job == null) return;
+            try
+            {
+                EnsureConfig();
+                var job = GetSelectedJob();
+                if (job == null) return;
 
-            var copy = job.Clone();
-            _currentConfig.Jobs.Add(copy);
-            await SaveConfigToServiceAsync();
-            RefreshJobGrid(copy.Id);
+                var copy = job.Clone();
+                _currentConfig.Jobs.Add(copy);
+                bool saved = await SaveConfigToServiceAsync();
+                if (IsDisposed || Disposing) return;
+                if (!saved)
+                {
+                    _currentConfig.Jobs.Remove(copy);
+                    return;
+                }
+                RefreshJobGrid(copy.Id);
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, ex.Message, Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private async void DeleteSelectedJob()
         {
-            EnsureConfig();
-            var job = GetSelectedJob();
-            if (job == null) return;
-
-            if (_runningJobIds.Contains(job.Id))
+            try
             {
-                MessageBox.Show(this,
-                    Strings.IsVi
-                        ? $"Job '{job.Name}' đang chạy sao lưu. Vui lòng dừng Job trước khi xóa."
-                        : $"Job '{job.Name}' is currently running. Please stop the job before deleting it.",
-                    Strings.ConfirmDeleteTitle,
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
-                return;
-            }
+                EnsureConfig();
+                var job = GetSelectedJob();
+                if (job == null) return;
 
-            if (MessageBox.Show(this, $"{Strings.ConfirmDeleteJob}\n\nJob: {job.Name}", Strings.ConfirmDeleteTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-            {
-                _currentConfig.Jobs.RemoveAll(j => j.Id == job.Id);
-                if (await SaveConfigToServiceAsync())
+                if (_runningJobIds.Contains(job.Id))
                 {
-                    _configStore.DeleteJobData(job.Id);
+                    MessageBox.Show(this,
+                        Strings.IsVi
+                            ? $"Job '{job.Name}' đang chạy sao lưu. Vui lòng dừng Job trước khi xóa."
+                            : $"Job '{job.Name}' is currently running. Please stop the job before deleting it.",
+                        Strings.ConfirmDeleteTitle,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    return;
                 }
-                RefreshJobGrid();
+
+                if (MessageBox.Show(this, $"{Strings.ConfirmDeleteJob}\n\nJob: {job.Name}", Strings.ConfirmDeleteTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    var idx = _currentConfig.Jobs.FindIndex(j => j.Id == job.Id);
+                    if (idx < 0) return;
+                    var removed = _currentConfig.Jobs[idx];
+                    _currentConfig.Jobs.RemoveAt(idx);
+                    if (await SaveConfigToServiceAsync())
+                    {
+                        _configStore.DeleteJobData(job.Id);
+                    }
+                    else
+                    {
+                        _currentConfig.Jobs.Insert(idx, removed);
+                        return;
+                    }
+                    if (IsDisposed || Disposing) return;
+                    RefreshJobGrid();
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, ex.Message, Strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -1471,11 +1531,12 @@ namespace FtpSysPro.Manager.UI
             }
 
             // 1. Header + inline quick Edit pencil button
+            lblPropJobName.MaximumSize = new Size(Math.Max(160, pnlPropHeader.ClientSize.Width - 68), 0);
             lblPropJobName.Text = job.Name ?? string.Empty;
             if (btnQuickEditJob != null)
             {
                 btnQuickEditJob.Visible = true;
-                btnQuickEditJob.Location = new Point(lblPropJobName.Right + 6, lblPropJobName.Top - 1);
+                btnQuickEditJob.Location = new Point(Math.Min(lblPropJobName.Right + 6, Math.Max(16, pnlPropHeader.ClientSize.Width - 40)), lblPropJobName.Top - 1);
             }
             string statusStr = vm != null ? vm.StatusDisplay : Strings.StatusIdle;
             lblPropJobBadge.Text = $"● {(job.Enabled ? Strings.BadgeEnabled : Strings.BadgeDisabled)}  •  {Strings.BackupMode}: {(job.BackupType == BackupType.Full ? Strings.ModeFull : Strings.ModeIncremental)}  •  {statusStr}";

@@ -83,7 +83,8 @@ namespace FtpSysPro.Core.Ipc
 
                     if (_count == 0)
                     {
-                        return ms.Length == 0 ? null : Utf8NoBom.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                        if (ms.Length == 0) return null;
+                        throw new EndOfStreamException("IPC stream closed unexpectedly before message delimiter.");
                     }
                 }
             }
@@ -100,6 +101,9 @@ namespace FtpSysPro.Core.Ipc
         private readonly string _pipeName;
         private readonly Func<IpcMessage, Task<IpcResponse>> _handler;
         private readonly bool _restrictToAdmins;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, Task> _activeClientTasks =
+            new System.Collections.Concurrent.ConcurrentDictionary<int, Task>();
+        private int _nextClientId;
         private CancellationTokenSource _cts;
         private Task _listenTask;
         private bool _disposed;
@@ -127,6 +131,15 @@ namespace FtpSysPro.Core.Ipc
         {
             try { _cts?.Cancel(); } catch { }
             try { _listenTask?.Wait(3000); } catch { }
+            try
+            {
+                var running = _activeClientTasks.Values;
+                if (running.Count > 0)
+                {
+                    Task.WaitAll(System.Linq.Enumerable.ToArray(running), 3000);
+                }
+            }
+            catch { }
         }
 
         private async Task ListenLoopAsync(CancellationToken cancellationToken)
@@ -140,10 +153,22 @@ namespace FtpSysPro.Core.Ipc
                     await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
 
                     // Handle connection in background so server can accept next client.
-                    // Do NOT pass cancellationToken to Task.Run so HandleClientAsync always disposes clientPipe.
+                    // Track client tasks so Stop() drains them cleanly before disposing _cts.
                     var clientPipe = pipe;
                     pipe = null;
-                    _ = Task.Run(() => HandleClientAsync(clientPipe, cancellationToken));
+                    int clientId = Interlocked.Increment(ref _nextClientId);
+                    var clientTask = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await HandleClientAsync(clientPipe, cancellationToken).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            _activeClientTasks.TryRemove(clientId, out _);
+                        }
+                    });
+                    _activeClientTasks[clientId] = clientTask;
                 }
                 catch (OperationCanceledException)
                 {
@@ -270,14 +295,14 @@ namespace FtpSysPro.Core.Ipc
                         catch (Exception ex)
                         {
                             var errResp = IpcResponse.Fail("unknown", "Malformed request: " + ex.Message);
-                            await PipeLineProtocol.WriteLineAsync(pipe, JsonConvert.SerializeObject(errResp), cancellationToken).ConfigureAwait(false);
+                            await WriteLineWithTimeoutAsync(pipe, JsonConvert.SerializeObject(errResp), cancellationToken).ConfigureAwait(false);
                             continue;
                         }
 
                         if (msg == null)
                         {
                             var nullResp = IpcResponse.Fail("unknown", "Empty or null request");
-                            await PipeLineProtocol.WriteLineAsync(pipe, JsonConvert.SerializeObject(nullResp), cancellationToken).ConfigureAwait(false);
+                            await WriteLineWithTimeoutAsync(pipe, JsonConvert.SerializeObject(nullResp), cancellationToken).ConfigureAwait(false);
                             continue;
                         }
 
@@ -294,7 +319,7 @@ namespace FtpSysPro.Core.Ipc
                         }
 
                         var respJson = JsonConvert.SerializeObject(resp);
-                        await PipeLineProtocol.WriteLineAsync(pipe, respJson, cancellationToken).ConfigureAwait(false);
+                        await WriteLineWithTimeoutAsync(pipe, respJson, cancellationToken).ConfigureAwait(false);
                     }
                 }
                 catch (InvalidDataException ex)
@@ -316,6 +341,18 @@ namespace FtpSysPro.Core.Ipc
                 catch (Exception ex)
                 {
                     Log.Warning(ex, "[PipeServer] Unexpected error handling IPC client");
+                }
+            }
+        }
+
+        private static async Task WriteLineWithTimeoutAsync(NamedPipeServerStream pipe, string text, CancellationToken serverStopToken)
+        {
+            using (var writeTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(serverStopToken))
+            {
+                writeTimeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+                using (writeTimeoutCts.Token.Register(() => { try { pipe.Dispose(); } catch { } }))
+                {
+                    await PipeLineProtocol.WriteLineAsync(pipe, text, writeTimeoutCts.Token).ConfigureAwait(false);
                 }
             }
         }
