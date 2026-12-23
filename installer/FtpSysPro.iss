@@ -3,7 +3,7 @@
 
 #define MyAppName "FTPSys Pro"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.5"
+  #define MyAppVersion "1.4.6"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish\win-x64"
@@ -27,6 +27,8 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 OutputDir=..\dist
 OutputBaseFilename=FTPSys_Pro_Setup_v{#MyAppVersion}
+SetupIconFile=..\assets\ftpsyspro.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

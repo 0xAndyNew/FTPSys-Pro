@@ -8,6 +8,7 @@
     <AssemblyName>FtpSysPro.Service</AssemblyName>
     <Nullable>disable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\..\assets\ftpsyspro.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
