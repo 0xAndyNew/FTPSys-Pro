@@ -81,14 +81,14 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal(new[] { BackupType.Full, BackupType.Incremental, BackupType.Incremental },
                 preview.BackupSets.Select(set => set.BackupType));
             Assert.Equal(_configStore.LoadLatestLocalManifest(job.Id).CreatedUtc, preview.BackupSets[2].CreatedUtc);
-            Assert.Equal(new[] { "nested/selected.txt", "nested/skipped.txt", "root;file.txt", "whole/new.txt", "whole/retained.txt" },
+            Assert.Equal(new[] { "source/nested/selected.txt", "source/nested/skipped.txt", "source/root;file.txt", "source/whole/new.txt", "source/whole/retained.txt" },
                 preview.Files.Select(file => file.RelativePath.Replace('\\', '/')).OrderBy(path => path));
-            Assert.Equal(full.BackupSetName, preview.FileSources["whole/retained.txt"]);
-            Assert.Equal(incremental.BackupSetName, preview.FileSources["whole/new.txt"]);
-            Assert.Equal(latest.BackupSetName, preview.FileSources["nested/selected.txt"]);
-            Assert.Contains(preview.BackupSets[0].Files, file => file.RelativePath.Replace('\\', '/') == "whole/deleted.txt");
-            Assert.Contains(preview.BackupSets[1].Files, file => file.RelativePath == "root;file.txt");
-            Assert.Contains(preview.BackupSets[2].Files, file => file.RelativePath.Replace('\\', '/') == "nested/selected.txt");
+            Assert.Equal(full.BackupSetName, preview.FileSources["source/whole/retained.txt"]);
+            Assert.Equal(incremental.BackupSetName, preview.FileSources["source/whole/new.txt"]);
+            Assert.Equal(latest.BackupSetName, preview.FileSources["source/nested/selected.txt"]);
+            Assert.Contains(preview.BackupSets[0].Files, file => file.RelativePath.Replace('\\', '/') == "source/whole/deleted.txt");
+            Assert.Contains(preview.BackupSets[1].Files, file => file.RelativePath.Replace('\\', '/') == "source/root;file.txt");
+            Assert.Contains(preview.BackupSets[2].Files, file => file.RelativePath.Replace('\\', '/') == "source/nested/selected.txt");
 
             var earlierVersions = Path.Combine(_tempDir, "earlier-versions");
             var versionedResult = await engine.RestoreToPointInTimeAsync(job, latest.BackupSetName, new RestoreOptions
@@ -96,44 +96,44 @@ namespace FtpSysPro.Core.Tests
                 TargetDirectory = earlierVersions,
                 SelectedRawFileVersions = new Dictionary<string, string>
                 {
-                    ["nested/selected.txt"] = full.BackupSetName,
-                    ["whole/deleted.txt"] = full.BackupSetName,
-                    ["whole/new.txt"] = incremental.BackupSetName
+                    ["source/nested/selected.txt"] = full.BackupSetName,
+                    ["source/whole/deleted.txt"] = full.BackupSetName,
+                    ["source/whole/new.txt"] = incremental.BackupSetName
                 }
             });
             Assert.True(versionedResult.Success, versionedResult.Message);
             Assert.Equal(3, versionedResult.RestoredFiles);
-            Assert.Equal("selected", File.ReadAllText(Path.Combine(earlierVersions, "nested", "selected.txt")));
-            Assert.Equal("deleted", File.ReadAllText(Path.Combine(earlierVersions, "whole", "deleted.txt")));
-            Assert.Equal("new file within selected folder", File.ReadAllText(Path.Combine(earlierVersions, "whole", "new.txt")));
+            Assert.Equal("selected", File.ReadAllText(Path.Combine(earlierVersions, "source", "nested", "selected.txt")));
+            Assert.Equal("deleted", File.ReadAllText(Path.Combine(earlierVersions, "source", "whole", "deleted.txt")));
+            Assert.Equal("new file within selected folder", File.ReadAllText(Path.Combine(earlierVersions, "source", "whole", "new.txt")));
 
             var wrongVersionTarget = Path.Combine(_tempDir, "wrong-version");
             var wrongVersion = await engine.RestoreToPointInTimeAsync(job, latest.BackupSetName, new RestoreOptions
             {
                 TargetDirectory = wrongVersionTarget,
-                SelectedRawFileVersions = new Dictionary<string, string> { ["whole/new.txt"] = full.BackupSetName }
+                SelectedRawFileVersions = new Dictionary<string, string> { ["source/whole/new.txt"] = full.BackupSetName }
             });
             Assert.False(wrongVersion.Success);
             Assert.False(Directory.Exists(wrongVersionTarget));
 
-            Directory.CreateDirectory(Path.Combine(output, "whole"));
-            File.WriteAllText(Path.Combine(output, "whole", "deleted.txt"), "unrelated destination file");
-            File.WriteAllText(Path.Combine(output, "whole", "retained.txt"), "keep existing version");
+            Directory.CreateDirectory(Path.Combine(output, "source", "whole"));
+            File.WriteAllText(Path.Combine(output, "source", "whole", "deleted.txt"), "unrelated destination file");
+            File.WriteAllText(Path.Combine(output, "source", "whole", "retained.txt"), "keep existing version");
             var result = await engine.RestoreToPointInTimeAsync(job, incremental.BackupSetName, new RestoreOptions
             {
                 TargetDirectory = output,
                 OverwriteExisting = false,
-                SelectedFiles = { "root;file.txt", "nested/selected.txt" },
-                SelectedSubFolders = { "whole" }
+                SelectedFiles = { "source/root;file.txt", "source/nested/selected.txt" },
+                SelectedSubFolders = { "source/whole" }
             });
             Assert.True(result.Success, result.Message);
             Assert.Equal(3, result.RestoredFiles);
-            Assert.Equal("updated root", File.ReadAllText(Path.Combine(output, "root;file.txt")));
-            Assert.Equal("selected", File.ReadAllText(Path.Combine(output, "nested", "selected.txt")));
-            Assert.False(File.Exists(Path.Combine(output, "nested", "skipped.txt")));
-            Assert.Equal("unrelated destination file", File.ReadAllText(Path.Combine(output, "whole", "deleted.txt")));
-            Assert.Equal("keep existing version", File.ReadAllText(Path.Combine(output, "whole", "retained.txt")));
-            Assert.Equal("new file within selected folder", File.ReadAllText(Path.Combine(output, "whole", "new.txt")));
+            Assert.Equal("updated root", File.ReadAllText(Path.Combine(output, "source", "root;file.txt")));
+            Assert.Equal("selected", File.ReadAllText(Path.Combine(output, "source", "nested", "selected.txt")));
+            Assert.False(File.Exists(Path.Combine(output, "source", "nested", "skipped.txt")));
+            Assert.Equal("unrelated destination file", File.ReadAllText(Path.Combine(output, "source", "whole", "deleted.txt")));
+            Assert.Equal("keep existing version", File.ReadAllText(Path.Combine(output, "source", "whole", "retained.txt")));
+            Assert.Equal("new file within selected folder", File.ReadAllText(Path.Combine(output, "source", "whole", "new.txt")));
         }
 
         [Fact]
@@ -232,10 +232,10 @@ namespace FtpSysPro.Core.Tests
                     preview.Catalog.BackupSetIds);
                 Assert.Equal(new[] { BackupType.Full, BackupType.Incremental, BackupType.Incremental },
                     preview.Catalog.BackupSets.Select(set => set.BackupType));
-                Assert.Contains(preview.Catalog.BackupSets[0].Files, file => file.RelativePath.Replace('\\', '/') == "nested/file.txt");
-                Assert.Equal("keep.txt", Assert.Single(preview.Catalog.BackupSets[1].Files).RelativePath);
-                Assert.Equal("nested/file.txt", Assert.Single(preview.Catalog.BackupSets[2].Files).RelativePath.Replace('\\', '/'));
-                Assert.Equal(new[] { "existing.txt", "keep.txt", "nested/file.txt" },
+                Assert.Contains(preview.Catalog.BackupSets[0].Files, file => file.RelativePath.Replace('\\', '/') == "source/nested/file.txt");
+                Assert.Equal("source/keep.txt", Assert.Single(preview.Catalog.BackupSets[1].Files).RelativePath.Replace('\\', '/'));
+                Assert.Equal("source/nested/file.txt", Assert.Single(preview.Catalog.BackupSets[2].Files).RelativePath.Replace('\\', '/'));
+                Assert.Equal(new[] { "source/existing.txt", "source/keep.txt", "source/nested/file.txt" },
                     preview.Files.Select(f => f.RelativePath.Replace('\\', '/')).OrderBy(path => path));
             }
 
@@ -245,29 +245,30 @@ namespace FtpSysPro.Core.Tests
                 TargetDirectory = versionedOutput,
                 SelectedFileVersions = new Dictionary<string, string>
                 {
-                    ["nested\\file.txt"] = full.BackupSetName,
-                    ["keep.txt"] = incremental.BackupSetName
+                    ["source\\nested\\file.txt"] = full.BackupSetName,
+                    ["source\\keep.txt"] = incremental.BackupSetName
                 }
             });
             Assert.True(versioned.Success, versioned.Message);
             Assert.Equal(2, versioned.RestoredFiles);
-            Assert.Equal("nested value", File.ReadAllText(Path.Combine(versionedOutput, "nested", "file.txt")));
-            Assert.Equal("new version", File.ReadAllText(Path.Combine(versionedOutput, "keep.txt")));
+            Assert.Equal("nested value", File.ReadAllText(Path.Combine(versionedOutput, "source", "nested", "file.txt")));
+            Assert.Equal("new version", File.ReadAllText(Path.Combine(versionedOutput, "source", "keep.txt")));
 
-            File.WriteAllText(Path.Combine(destination, "existing.txt"), "preserve");
-            File.WriteAllText(Path.Combine(destination, "deleted.txt"), "unrelated destination file");
+            Directory.CreateDirectory(Path.Combine(destination, "source"));
+            File.WriteAllText(Path.Combine(destination, "source", "existing.txt"), "preserve");
+            File.WriteAllText(Path.Combine(destination, "source", "deleted.txt"), "unrelated destination file");
             var result = await engine.RestoreToPointInTimeAsync(job, incremental.BackupSetName, new RestoreOptions
             {
                 TargetDirectory = destination,
                 OverwriteExisting = false,
-                SelectedFiles = { "keep.txt", "existing.txt" }
+                SelectedFiles = { "source/keep.txt", "source/existing.txt" }
             });
             Assert.True(result.Success, result.Message);
             Assert.Equal(1, result.RestoredFiles);
-            Assert.Equal("new version", File.ReadAllText(Path.Combine(destination, "keep.txt")));
-            Assert.Equal("preserve", File.ReadAllText(Path.Combine(destination, "existing.txt")));
-            Assert.Equal("unrelated destination file", File.ReadAllText(Path.Combine(destination, "deleted.txt")));
-            Assert.False(Directory.Exists(Path.Combine(destination, "nested")));
+            Assert.Equal("new version", File.ReadAllText(Path.Combine(destination, "source", "keep.txt")));
+            Assert.Equal("preserve", File.ReadAllText(Path.Combine(destination, "source", "existing.txt")));
+            Assert.Equal("unrelated destination file", File.ReadAllText(Path.Combine(destination, "source", "deleted.txt")));
+            Assert.False(Directory.Exists(Path.Combine(destination, "source", "nested")));
 
             var withoutCatalog = new RestoreEngine(new ConfigStore(Path.Combine(_tempDir, "fresh-catalog")));
             await Assert.ThrowsAsync<InvalidOperationException>(() => withoutCatalog.PreviewZipAsync(
@@ -469,15 +470,16 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal(2, incremental.BackedUpFiles);
             Assert.Equal(2, incremental.DeletedFiles);
 
-            File.WriteAllText(Path.Combine(target, "preserved-update.txt"), "Existing target file");
-            File.WriteAllText(Path.Combine(target, "preserved-delete.txt"), "Existing target file");
+            Directory.CreateDirectory(Path.Combine(target, "source"));
+            File.WriteAllText(Path.Combine(target, "source", "preserved-update.txt"), "Existing target file");
+            File.WriteAllText(Path.Combine(target, "source", "preserved-delete.txt"), "Existing target file");
             var result = await new RestoreEngine(_configStore).RestoreToPointInTimeAsync(
                 job, incremental.BackupSetName, new RestoreOptions { TargetDirectory = target, OverwriteExisting = false });
             Assert.True(result.Success, result.Message);
-            Assert.Equal("Updated from backup", File.ReadAllText(Path.Combine(target, "updated.txt")));
-            Assert.False(File.Exists(Path.Combine(target, "removed.txt")));
-            Assert.Equal("Existing target file", File.ReadAllText(Path.Combine(target, "preserved-update.txt")));
-            Assert.Equal("Existing target file", File.ReadAllText(Path.Combine(target, "preserved-delete.txt")));
+            Assert.Equal("Updated from backup", File.ReadAllText(Path.Combine(target, "source", "updated.txt")));
+            Assert.False(File.Exists(Path.Combine(target, "source", "removed.txt")));
+            Assert.Equal("Existing target file", File.ReadAllText(Path.Combine(target, "source", "preserved-update.txt")));
+            Assert.Equal("Existing target file", File.ReadAllText(Path.Combine(target, "source", "preserved-delete.txt")));
         }
 
         [Fact]

@@ -115,11 +115,12 @@ namespace FtpSysPro.Core.Tests
             Assert.True(restoreResult.RestoredFiles >= 4);
             Assert.True(restoreResult.RestoredBytes > 0);
 
-            // Verify restored files across Full + Incr #1 + Incr #2
-            var restoredF1 = Path.Combine(_restoreDir, "doc1.txt");
-            var restoredF2 = Path.Combine(_restoreDir, "sub", "doc2.txt");
-            var restoredF3 = Path.Combine(_restoreDir, "doc3.txt");
-            var restoredF4 = Path.Combine(_restoreDir, "doc4.txt");
+            // Verify restored files across Full + Incr #1 + Incr #2 (preserving source folder name)
+            var srcName = Path.GetFileName(_sourceDir);
+            var restoredF1 = Path.Combine(_restoreDir, srcName, "doc1.txt");
+            var restoredF2 = Path.Combine(_restoreDir, srcName, "sub", "doc2.txt");
+            var restoredF3 = Path.Combine(_restoreDir, srcName, "doc3.txt");
+            var restoredF4 = Path.Combine(_restoreDir, srcName, "doc4.txt");
 
             Assert.True(File.Exists(restoredF1));
             Assert.True(File.Exists(restoredF2));
@@ -178,8 +179,9 @@ namespace FtpSysPro.Core.Tests
             var result = await restore.RestoreToPointInTimeAsync(job, known.BackupSetId,
                 new RestoreOptions { TargetDirectory = _restoreDir });
             Assert.True(result.Success, result.Message);
-            Assert.Equal("first file", File.ReadAllText(Path.Combine(_restoreDir, "a.txt")));
-            Assert.Equal("second file", File.ReadAllText(Path.Combine(_restoreDir, "b.txt")));
+            var srcName = Path.GetFileName(_sourceDir);
+            Assert.Equal("first file", File.ReadAllText(Path.Combine(_restoreDir, srcName, "a.txt")));
+            Assert.Equal("second file", File.ReadAllText(Path.Combine(_restoreDir, srcName, "b.txt")));
         }
 
         private sealed class BackupProgress : IProgress<JobProgressInfo>
@@ -268,10 +270,10 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal(JobExecutionStatus.Success, fullResult.Status);
             Assert.Equal(3, fullResult.BackedUpFiles);
 
-            // Check that files exist uncompressed in destination folder
+            // Check that files exist uncompressed in destination folder under preserved source folder name
             var jobFolder = Path.Combine(uncompressedDest, "DirectFolderJob");
             Assert.True(Directory.Exists(jobFolder));
-            Assert.Equal(userManifest, File.ReadAllText(Path.Combine(jobFolder, fullResult.BackupSetName, "manifest.json")));
+            Assert.Equal(userManifest, File.ReadAllText(Path.Combine(jobFolder, fullResult.BackupSetName, "uncomp_source", "manifest.json")));
 
             // 2. Modify fileA, add fileC deterministically
             var ts = DateTime.UtcNow;
@@ -300,10 +302,10 @@ namespace FtpSysPro.Core.Tests
 
             Assert.True(restoreResult.Success);
 
-            // Verify restored files and directory structure
-            var restoredA = Path.Combine(uncompressedRestore, "fileA.txt");
-            var restoredB = Path.Combine(uncompressedRestore, "folder1", "folder2", "fileB.txt");
-            var restoredC = Path.Combine(uncompressedRestore, "fileC.txt");
+            // Verify restored files and directory structure (preserving source folder name)
+            var restoredA = Path.Combine(uncompressedRestore, "uncomp_source", "fileA.txt");
+            var restoredB = Path.Combine(uncompressedRestore, "uncomp_source", "folder1", "folder2", "fileB.txt");
+            var restoredC = Path.Combine(uncompressedRestore, "uncomp_source", "fileC.txt");
 
             Assert.True(File.Exists(restoredA));
             Assert.True(File.Exists(restoredB));
@@ -312,7 +314,7 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal("Plain File A modified content", File.ReadAllText(restoredA));
             Assert.Equal("Nested File B content", File.ReadAllText(restoredB));
             Assert.Equal("File C content", File.ReadAllText(restoredC));
-            Assert.Equal(userManifest, File.ReadAllText(Path.Combine(uncompressedRestore, "manifest.json")));
+            Assert.Equal(userManifest, File.ReadAllText(Path.Combine(uncompressedRestore, "uncomp_source", "manifest.json")));
         }
     }
 }

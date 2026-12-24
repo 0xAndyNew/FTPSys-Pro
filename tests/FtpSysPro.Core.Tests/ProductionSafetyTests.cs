@@ -113,8 +113,8 @@ namespace FtpSysPro.Core.Tests
                 var m1 = store.LoadLatestLocalManifest(job.Id);
                 Assert.NotNull(m1);
                 Assert.Single(m1.Files);
-                Assert.Equal("ok.txt", m1.Files[0].RelativePath);
-                Assert.DoesNotContain(m1.SnapshotFiles, f => f.RelativePath.Equals("locked.db", StringComparison.OrdinalIgnoreCase));
+                Assert.Equal("src-zip/ok.txt", m1.Files[0].RelativePath.Replace('\\', '/'));
+                Assert.DoesNotContain(m1.SnapshotFiles, f => f.RelativePath.Replace('\\', '/').Equals("src-zip/locked.db", StringComparison.OrdinalIgnoreCase));
             }
 
             // Once unlocked, next Incremental MUST detect and back up locked.db!
@@ -124,7 +124,7 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal(1, r2.BackedUpFiles);
 
             var m2 = store.LoadLatestLocalManifest(job.Id);
-            Assert.Contains(m2.Files, f => f.RelativePath.Equals("locked.db", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(m2.Files, f => f.RelativePath.Replace('\\', '/').Equals("src-zip/locked.db", StringComparison.OrdinalIgnoreCase));
         }
 
         [Fact]
@@ -465,8 +465,11 @@ namespace FtpSysPro.Core.Tests
             Assert.True(parsedLocal >= beforeLocal && parsedLocal <= afterLocal,
                 $"Expected server-local timestamp between {beforeLocal:HH:mm:ss} and {afterLocal:HH:mm:ss}, got {parsedLocal:HH:mm:ss}");
 
-            // Add a legacy prefixed backup set alongside the new compact set in the same job folder
+            // Verify source folder name (src-local-name) is preserved inside the backup set and on restore!
             var jobFolder = Path.Combine(dstDir, ConfigStore.Sanitize(job.Name));
+            Assert.True(File.Exists(Path.Combine(jobFolder, res.BackupSetName, "src-local-name", "mail.eml")));
+
+            // Add a legacy prefixed backup set alongside the new compact set in the same job folder
             var legacyDir = Path.Combine(jobFolder, "Backup Mail 92.246,246,82.163_20261220_140000_FULL");
             Directory.CreateDirectory(legacyDir);
             File.WriteAllText(Path.Combine(legacyDir, "old.eml"), "legacy-content");
@@ -481,12 +484,12 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal(ConfigStore.Sanitize(job.Name), newSet.JobName);
             Assert.Contains(sets, s => s.BackupSetId == "Backup Mail 92.246,246,82.163_20261220_140000_FULL");
 
-            // Verify restoring the new compact set works cleanly
+            // Verify restoring the new compact set preserves the source folder name cleanly
             var restoreTarget = Path.Combine(_tempRoot, "restored-local-name");
             var restoreRes = await restoreEngine.RestoreFromDestinationToPointInTimeAsync(
                 destCfg, "", res.BackupSetName, new RestoreOptions { TargetDirectory = restoreTarget, OverwriteExisting = true });
             Assert.True(restoreRes.Success, restoreRes.Message);
-            Assert.Equal("hello-server-time", File.ReadAllText(Path.Combine(restoreTarget, "mail.eml")));
+            Assert.Equal("hello-server-time", File.ReadAllText(Path.Combine(restoreTarget, "src-local-name", "mail.eml")));
         }
 
         private sealed class TrackingDeleteDestination : IDestination

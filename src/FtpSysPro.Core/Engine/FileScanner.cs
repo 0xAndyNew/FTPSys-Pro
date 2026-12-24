@@ -81,29 +81,27 @@ namespace FtpSysPro.Core.Engine
                 }
             }
 
-            bool multiSource = validRoots.Count > 1;
+            // Always preserve the source root folder name (even for a single source directory)
+            // so backup sets clearly show e.g. 20261224_100024_FULL\Backup-Zimbra\...
             var rootFolderNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (multiSource)
+            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in validRoots)
             {
-                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var r in validRoots)
+                var clean = r.TrimEnd('\\', '/');
+                var name = Path.GetFileName(clean);
+                if (string.IsNullOrEmpty(name))
                 {
-                    var clean = r.TrimEnd('\\', '/');
-                    var name = Path.GetFileName(clean);
-                    if (string.IsNullOrEmpty(name))
-                    {
-                        // Drive root e.g. D: -> D_Drive
-                        name = clean.Replace(":", "_Drive").Replace("\\", "").Replace("/", "");
-                    }
-                    var uniqueName = name;
-                    int counter = 2;
-                    while (usedNames.Contains(uniqueName))
-                    {
-                        uniqueName = $"{name}_{counter++}";
-                    }
-                    usedNames.Add(uniqueName);
-                    rootFolderNames[r] = uniqueName;
+                    // Drive root e.g. D: -> D_Drive
+                    name = clean.Replace(":", "_Drive").Replace("\\", "").Replace("/", "");
                 }
+                var uniqueName = name;
+                int counter = 2;
+                while (usedNames.Contains(uniqueName))
+                {
+                    uniqueName = $"{name}_{counter++}";
+                }
+                usedNames.Add(uniqueName);
+                rootFolderNames[r] = uniqueName;
             }
 
             foreach (var root in validRoots)
@@ -131,11 +129,7 @@ namespace FtpSysPro.Core.Engine
                     continue;
                 }
 
-                string folderPrefix = null;
-                if (multiSource && rootFolderNames.TryGetValue(root, out var prefix))
-                {
-                    folderPrefix = prefix;
-                }
+                rootFolderNames.TryGetValue(root, out var folderPrefix);
 
                 ScanDirectoryRecursive(root, scanRoot, scanRoot, folderPrefix, compiledPatterns, result, cancellationToken);
             }

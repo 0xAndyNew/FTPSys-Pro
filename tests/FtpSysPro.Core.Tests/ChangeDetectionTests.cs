@@ -84,11 +84,12 @@ namespace FtpSysPro.Core.Tests
                 System.IO.File.WriteAllText(System.IO.Path.Combine(docs, "file.docx"), "data");
 
                 var scan = FileScanner.Scan(new[] { tempDir }, new string[0]);
+                var rootName = System.IO.Path.GetFileName(tempDir);
 
                 Assert.Equal(2, scan.Files.Count);
                 var relPaths = new List<string>(scan.Files.ConvertAll(f => f.RelativePath.Replace('\\', '/')));
-                Assert.Contains("normal.txt", relPaths);
-                Assert.Contains("Documents/file.docx", relPaths);
+                Assert.Contains($"{rootName}/normal.txt", relPaths);
+                Assert.Contains($"{rootName}/Documents/file.docx", relPaths);
             }
             finally
             {
