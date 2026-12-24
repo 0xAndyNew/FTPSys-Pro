@@ -17,11 +17,11 @@ namespace FtpSysPro.Core.Engine
     public class RetentionManager
     {
         private static readonly Regex DirSetPattern = new Regex(
-            @"(?:_|^)(\d{8}_\d{6})(?:_\d+)?_(FULL|INCR)$",
+            @"^(.*?)(?:_|^)(\d{8}_\d{6})(?:_\d+)?_(FULL|INCR)$",
             RegexOptions.IgnoreCase);
 
         private static readonly Regex ZipSetPattern = new Regex(
-            @"(?:_|^)(\d{8}_\d{6})(?:_\d+)?_(FULL|INCR)\.zip$",
+            @"^(.*?)(?:_|^)(\d{8}_\d{6})(?:_\d+)?_(FULL|INCR)\.zip$",
             RegexOptions.IgnoreCase);
 
         private readonly IDestination _destination;
@@ -115,10 +115,14 @@ namespace FtpSysPro.Core.Engine
                         var match = DirSetPattern.Match(item.Name);
                         if (match.Success)
                         {
-                            string dateStr = match.Groups[1].Value;
-                            string typeStr = match.Groups[2].Value.ToUpperInvariant();
+                            string prefix = match.Groups[1].Value;
+                            string dateStr = match.Groups[2].Value;
+                            string typeStr = match.Groups[3].Value.ToUpperInvariant();
+                            var dateStyle = string.IsNullOrEmpty(prefix)
+                                ? (DateTimeStyles.AssumeLocal | DateTimeStyles.AdjustToUniversal)
+                                : (DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
                             if (DateTime.TryParseExact(dateStr, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture,
-                                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
+                                    dateStyle, out var dt))
                             {
                                 localLookup.TryGetValue(item.Name, out var local);
                                 manifests.Add(new BackupSetManifest
@@ -140,10 +144,14 @@ namespace FtpSysPro.Core.Engine
                     var match = ZipSetPattern.Match(item.Name);
                     if (match.Success)
                     {
-                        string dateStr = match.Groups[1].Value;
-                        string typeStr = match.Groups[2].Value.ToUpperInvariant();
+                        string prefix = match.Groups[1].Value;
+                        string dateStr = match.Groups[2].Value;
+                        string typeStr = match.Groups[3].Value.ToUpperInvariant();
+                        var dateStyle = string.IsNullOrEmpty(prefix)
+                            ? (DateTimeStyles.AssumeLocal | DateTimeStyles.AdjustToUniversal)
+                            : (DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
                         if (DateTime.TryParseExact(dateStr, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture,
-                                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
+                                dateStyle, out var dt))
                         {
                             var setId = Path.GetFileNameWithoutExtension(item.Name);
                             if (!manifests.Any(m => m.BackupSetId.Equals(setId, StringComparison.OrdinalIgnoreCase)))
@@ -336,7 +344,7 @@ namespace FtpSysPro.Core.Engine
             if (string.IsNullOrEmpty(backupSetId)) return 1;
             var match = System.Text.RegularExpressions.Regex.Match(
                 backupSetId,
-                @"_\d{8}_\d{6}_(\d+)_(FULL|INCR)$",
+                @"(?:_|^)\d{8}_\d{6}_(\d+)_(FULL|INCR)$",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (match.Success && int.TryParse(match.Groups[1].Value, out int seq))
                 return seq;

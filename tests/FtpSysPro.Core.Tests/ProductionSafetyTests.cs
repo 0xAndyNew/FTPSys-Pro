@@ -425,6 +425,70 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal(51, compactRun.Warnings.Count);
         }
 
+        [Fact]
+        public async Task BackupEngine_UsesCompactServerLocalBackupSetName_AndRestoresAlongsideLegacySets()
+        {
+            var cfgDir = Path.Combine(_tempRoot, "cfg-local-name");
+            var srcDir = Path.Combine(_tempRoot, "src-local-name");
+            var dstDir = Path.Combine(_tempRoot, "dst-local-name");
+            Directory.CreateDirectory(srcDir);
+            Directory.CreateDirectory(dstDir);
+            File.WriteAllText(Path.Combine(srcDir, "mail.eml"), "hello-server-time");
+
+            var store = new ConfigStore(cfgDir);
+            var engine = new BackupEngine(store);
+            var job = new BackupJob
+            {
+                Id = "server-time-job",
+                Name = "Backup Mail 92.246,246,82.163",
+                BackupType = BackupType.Incremental,
+                SourceDirectories = new List<string> { srcDir },
+                Destination = new DestinationConfig { Type = DestinationType.LocalOrUnc, LocalPath = dstDir },
+                Compression = new CompressionOptions { Enabled = false },
+                Integrity = new IntegrityOptions { EnableVss = false, VerifySha256Checksum = true },
+                Retention = new RetentionPolicy { Type = RetentionType.KeepAll }
+            };
+
+            var beforeLocal = DateTime.Now.AddSeconds(-2);
+            var res = await engine.ExecuteBackupAsync(job, BackupType.Full);
+            var afterLocal = DateTime.Now.AddSeconds(2);
+
+            Assert.Equal(JobExecutionStatus.Success, res.Status);
+            // Must NOT repeat the long job name prefix; must match yyyyMMdd_HHmmss_FULL in server local time
+            Assert.DoesNotContain("Backup Mail", res.BackupSetName, StringComparison.OrdinalIgnoreCase);
+            Assert.Matches(@"^\d{8}_\d{6}_FULL$", res.BackupSetName);
+
+            var parsedLocal = DateTime.ParseExact(
+                res.BackupSetName.Substring(0, 15),
+                "yyyyMMdd_HHmmss",
+                System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(parsedLocal >= beforeLocal && parsedLocal <= afterLocal,
+                $"Expected server-local timestamp between {beforeLocal:HH:mm:ss} and {afterLocal:HH:mm:ss}, got {parsedLocal:HH:mm:ss}");
+
+            // Add a legacy prefixed backup set alongside the new compact set in the same job folder
+            var jobFolder = Path.Combine(dstDir, ConfigStore.Sanitize(job.Name));
+            var legacyDir = Path.Combine(jobFolder, "Backup Mail 92.246,246,82.163_20261220_140000_FULL");
+            Directory.CreateDirectory(legacyDir);
+            File.WriteAllText(Path.Combine(legacyDir, "old.eml"), "legacy-content");
+
+            // Detached restore discovery (no local catalog) must find BOTH new & legacy sets and infer JobName from parent folder
+            var restoreEngine = new RestoreEngine(new ConfigStore(Path.Combine(_tempRoot, "cfg-fresh")));
+            var destCfg = new DestinationConfig { Type = DestinationType.LocalOrUnc, LocalPath = dstDir };
+            var sets = await restoreEngine.ListAvailableBackupSetsFromDestinationAsync(destCfg, "");
+
+            Assert.Equal(2, sets.Count);
+            var newSet = Assert.Single(sets, s => s.BackupSetId == res.BackupSetName);
+            Assert.Equal(ConfigStore.Sanitize(job.Name), newSet.JobName);
+            Assert.Contains(sets, s => s.BackupSetId == "Backup Mail 92.246,246,82.163_20261220_140000_FULL");
+
+            // Verify restoring the new compact set works cleanly
+            var restoreTarget = Path.Combine(_tempRoot, "restored-local-name");
+            var restoreRes = await restoreEngine.RestoreFromDestinationToPointInTimeAsync(
+                destCfg, "", res.BackupSetName, new RestoreOptions { TargetDirectory = restoreTarget, OverwriteExisting = true });
+            Assert.True(restoreRes.Success, restoreRes.Message);
+            Assert.Equal("hello-server-time", File.ReadAllText(Path.Combine(restoreTarget, "mail.eml")));
+        }
+
         private sealed class TrackingDeleteDestination : IDestination
         {
             private readonly IDestination _inner;

@@ -184,10 +184,10 @@ Script sẽ tự động:
 2. Biên dịch Solution ở cấu hình `Release` trên `.NET 8 (net8.0-windows)`.
 3. Chạy toàn bộ bộ kiểm thử tự động xUnit (99 tests).
 4. Publish bản **Self-Contained `win-x64`** (kèm sẵn runtime .NET 8) vào `dist\publish\win-x64\`.
-5. Tự động đóng gói bộ cài đặt `dist\FTPSys_Pro_Setup_v1.4.10.exe` bằng Inno Setup (nếu máy có Inno Setup 6).
+5. Tự động đóng gói bộ cài đặt `dist\FTPSys_Pro_Setup_v1.4.11.exe` bằng Inno Setup (nếu máy có Inno Setup 6).
 
 ### 3. Cài đặt bộ phần mềm hoàn chỉnh
-1. Chạy file cài đặt `FTPSys_Pro_Setup_v1.4.10.exe` bằng quyền Administrator.
+1. Chạy file cài đặt `FTPSys_Pro_Setup_v1.4.11.exe` bằng quyền Administrator.
 2. Trình cài đặt sẽ:
    - Cài đặt các file nhị phân vào thư mục `C:\Program Files\FTPSys Pro\`.
    - Khóa quyền thư mục dữ liệu `C:\ProgramData\FtpSysPro\` chỉ dành cho `SYSTEM` và `Administrators`.

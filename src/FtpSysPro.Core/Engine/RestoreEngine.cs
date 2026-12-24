@@ -214,14 +214,20 @@ namespace FtpSysPro.Core.Engine
                             string prefix = match.Groups[1].Value;
                             string dateStr = match.Groups[2].Value;
                             string typeStr = match.Groups[3].Value.ToUpperInvariant();
+                            var dateStyle = string.IsNullOrEmpty(prefix)
+                                ? (DateTimeStyles.AssumeLocal | DateTimeStyles.AdjustToUniversal)
+                                : (DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
                             if (DateTime.TryParseExact(dateStr, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture,
-                                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
+                                    dateStyle, out var dt))
                             {
+                                string inferredJobName = !string.IsNullOrEmpty(prefix)
+                                    ? prefix
+                                    : (!string.IsNullOrEmpty(remotePath) ? Path.GetFileName(remotePath.TrimEnd('/', '\\')) : item.Name);
                                 list.Add(new BackupSetManifest
                                 {
                                     BackupSetId = item.Name,
                                     JobId = job?.Id ?? string.Empty,
-                                    JobName = job?.Name ?? (string.IsNullOrEmpty(prefix) ? item.Name : prefix),
+                                    JobName = job?.Name ?? inferredJobName,
                                     CreatedUtc = dt,
                                     BackupType = typeStr == "FULL" ? BackupType.Full : BackupType.Incremental,
                                     BaseFullBackupSetId = typeStr == "FULL" ? item.Name : string.Empty,
@@ -243,14 +249,20 @@ namespace FtpSysPro.Core.Engine
                             string prefix = match.Groups[1].Value;
                             string dateStr = match.Groups[2].Value;
                             string typeStr = match.Groups[3].Value.ToUpperInvariant();
+                            var dateStyle = string.IsNullOrEmpty(prefix)
+                                ? (DateTimeStyles.AssumeLocal | DateTimeStyles.AdjustToUniversal)
+                                : (DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
                             if (DateTime.TryParseExact(dateStr, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture,
-                                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
+                                    dateStyle, out var dt))
                             {
+                                string inferredJobName = !string.IsNullOrEmpty(prefix)
+                                    ? prefix
+                                    : (!string.IsNullOrEmpty(remotePath) ? Path.GetFileName(remotePath.TrimEnd('/', '\\')) : setId);
                                 list.Add(new BackupSetManifest
                                 {
                                     BackupSetId = setId,
                                     JobId = job?.Id ?? string.Empty,
-                                    JobName = job?.Name ?? (string.IsNullOrEmpty(prefix) ? setId : prefix),
+                                    JobName = job?.Name ?? inferredJobName,
                                     CreatedUtc = dt,
                                     BackupType = typeStr == "FULL" ? BackupType.Full : BackupType.Incremental,
                                     BaseFullBackupSetId = typeStr == "FULL" ? setId : string.Empty,

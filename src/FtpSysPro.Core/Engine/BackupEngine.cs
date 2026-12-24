@@ -258,10 +258,10 @@ namespace FtpSysPro.Core.Engine
                 await destination.EnsureDirectoryAsync(jobRemoteRoot, cancellationToken);
 
                 var createdUtc = DateTime.UtcNow;
-                var timestamp = createdUtc.ToString("yyyyMMdd_HHmmss");
+                var timestamp = createdUtc.ToLocalTime().ToString("yyyyMMdd_HHmmss");
                 var typeSuffix = effectiveType == BackupType.Full ? "FULL" : "INCR";
                 var backupSetName = await ResolveUniqueBackupSetNameAsync(
-                    destination, jobRemoteRoot, SanitizeName(job.Name), timestamp, typeSuffix, job.Compression.Enabled, cancellationToken);
+                    destination, jobRemoteRoot, timestamp, typeSuffix, job.Compression.Enabled, cancellationToken);
 
                 result.BackupSetName = backupSetName;
                 _configStore.AppendJobLog(job.Id, job.Name, "INF", $"Bộ sao lưu: {backupSetName}");
@@ -529,13 +529,12 @@ namespace FtpSysPro.Core.Engine
         private static async Task<string> ResolveUniqueBackupSetNameAsync(
             IDestination destination,
             string jobRemoteRoot,
-            string sanitizedJobName,
             string timestamp,
             string typeSuffix,
             bool isCompressed,
             CancellationToken cancellationToken)
         {
-            string candidate = $"{sanitizedJobName}_{timestamp}_{typeSuffix}";
+            string candidate = $"{timestamp}_{typeSuffix}";
             for (int seq = 2; seq <= 20; seq++)
             {
                 bool exists = isCompressed
@@ -545,9 +544,9 @@ namespace FtpSysPro.Core.Engine
                 if (!exists)
                     return candidate;
 
-                candidate = $"{sanitizedJobName}_{timestamp}_{seq}_{typeSuffix}";
+                candidate = $"{timestamp}_{seq}_{typeSuffix}";
             }
-            return $"{sanitizedJobName}_{timestamp}_{Guid.NewGuid().ToString("N").Substring(0, 4)}_{typeSuffix}";
+            return $"{timestamp}_{Guid.NewGuid().ToString("N").Substring(0, 4)}_{typeSuffix}";
         }
 
         private static async Task ExecuteCompressedBackupAsync(
