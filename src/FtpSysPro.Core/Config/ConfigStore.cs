@@ -888,6 +888,135 @@ namespace FtpSysPro.Core.Config
             return ExecuteWithLock(() => LoadLocalManifestsUnlocked(jobId));
         }
 
+        /// <summary>
+        /// Streams local manifest files and skips the large Files/SnapshotFiles/DeletedRelativePaths arrays
+        /// so listing restore points for jobs with 500,000+ files stays instant and low-memory.
+        /// </summary>
+        public List<BackupSetManifest> LoadLocalManifestSummaries(string jobId)
+        {
+            return ExecuteWithLock(() => LoadLocalManifestSummariesUnlocked(jobId));
+        }
+
+        private List<BackupSetManifest> LoadLocalManifestSummariesUnlocked(string jobId)
+        {
+            var list = new List<BackupSetManifest>();
+            if (string.IsNullOrEmpty(jobId))
+                return list;
+
+            var jobCatDir = GetSafeChildPath(_catalogDirectory, Sanitize(jobId));
+            if (!Directory.Exists(jobCatDir))
+                return list;
+
+            var files = Directory.GetFiles(jobCatDir, "*.manifest.json");
+            foreach (var f in files)
+            {
+                try
+                {
+                    var summary = ReadManifestSummaryStreaming(f);
+                    if (summary != null)
+                        list.Add(summary);
+                }
+                catch
+                {
+                    // Ignore corrupt manifest files
+                }
+            }
+
+            return list.OrderByDescending(m => m.CreatedUtc).ToList();
+        }
+
+        private static BackupSetManifest ReadManifestSummaryStreaming(string filePath)
+        {
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan))
+            using (var sr = new StreamReader(fs, Encoding.UTF8))
+            using (var reader = new JsonTextReader(sr))
+            {
+                if (!reader.Read() || reader.TokenType != JsonToken.StartObject)
+                    return null;
+
+                var m = new BackupSetManifest();
+                while (reader.Read())
+                {
+                    if (reader.TokenType == JsonToken.EndObject)
+                        break;
+
+                    if (reader.TokenType != JsonToken.PropertyName)
+                        continue;
+
+                    var prop = reader.Value as string;
+                    if (!reader.Read()) break;
+
+                    if (string.Equals(prop, nameof(BackupSetManifest.Files), StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(prop, nameof(BackupSetManifest.SnapshotFiles), StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(prop, nameof(BackupSetManifest.DeletedRelativePaths), StringComparison.OrdinalIgnoreCase))
+                    {
+                        reader.Skip();
+                        continue;
+                    }
+
+                    if (reader.TokenType == JsonToken.Null)
+                        continue;
+
+                    switch (prop)
+                    {
+                        case nameof(BackupSetManifest.ManifestVersion):
+                            m.ManifestVersion = Convert.ToInt32(reader.Value, CultureInfo.InvariantCulture);
+                            break;
+                        case nameof(BackupSetManifest.BackupSetId):
+                            m.BackupSetId = Convert.ToString(reader.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                            break;
+                        case nameof(BackupSetManifest.JobId):
+                            m.JobId = Convert.ToString(reader.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                            break;
+                        case nameof(BackupSetManifest.JobName):
+                            m.JobName = Convert.ToString(reader.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                            break;
+                        case nameof(BackupSetManifest.BackupType):
+                            if (reader.Value is string btStr && Enum.TryParse<BackupType>(btStr, true, out var btParsed))
+                                m.BackupType = btParsed;
+                            else
+                                m.BackupType = (BackupType)Convert.ToInt32(reader.Value, CultureInfo.InvariantCulture);
+                            break;
+                        case nameof(BackupSetManifest.CreatedUtc):
+                            if (reader.Value is DateTime dt)
+                                m.CreatedUtc = dt.Kind == DateTimeKind.Utc ? dt : dt.ToUniversalTime();
+                            else if (DateTime.TryParse(Convert.ToString(reader.Value, CultureInfo.InvariantCulture), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var parsedDt))
+                                m.CreatedUtc = parsedDt;
+                            break;
+                        case nameof(BackupSetManifest.BaseFullBackupSetId):
+                            m.BaseFullBackupSetId = Convert.ToString(reader.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                            break;
+                        case nameof(BackupSetManifest.PreviousBackupSetId):
+                            m.PreviousBackupSetId = Convert.ToString(reader.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                            break;
+                        case nameof(BackupSetManifest.IsCompressed):
+                            m.IsCompressed = Convert.ToBoolean(reader.Value, CultureInfo.InvariantCulture);
+                            break;
+                        case nameof(BackupSetManifest.ArchiveFileName):
+                            m.ArchiveFileName = Convert.ToString(reader.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                            break;
+                        case nameof(BackupSetManifest.IsEncrypted):
+                            m.IsEncrypted = Convert.ToBoolean(reader.Value, CultureInfo.InvariantCulture);
+                            break;
+                        case nameof(BackupSetManifest.RelativeLocation):
+                            m.RelativeLocation = Convert.ToString(reader.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                            break;
+                        case nameof(BackupSetManifest.TotalSizeBytes):
+                            m.TotalSizeBytes = Convert.ToInt64(reader.Value, CultureInfo.InvariantCulture);
+                            break;
+                        case nameof(BackupSetManifest.FileCount):
+                            m.FileCount = Convert.ToInt32(reader.Value, CultureInfo.InvariantCulture);
+                            break;
+                        default:
+                            reader.Skip();
+                            break;
+                    }
+                }
+
+                return m;
+            }
+        }
+
         private List<BackupSetManifest> LoadLocalManifestsUnlocked(string jobId)
         {
             var list = new List<BackupSetManifest>();

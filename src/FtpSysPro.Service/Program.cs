@@ -257,7 +257,9 @@ namespace FtpSysPro.Service
 
                 case IpcActions.GetHistory:
                     var histJobId = string.IsNullOrWhiteSpace(msg.PayloadJson) ? null : msg.PayloadJson.Trim('"', ' ');
-                    var history = _configStore.LoadHistoryRecords(histJobId, 200);
+                    var history = _configStore.LoadHistoryRecords(histJobId, 200)
+                        .Select(r => r.ToIpcSummary())
+                        .ToList();
                     return IpcResponse.Ok(msgId, history);
 
                 case IpcActions.ListBackupSets:
@@ -275,8 +277,10 @@ namespace FtpSysPro.Service
 
                     if (listReq != null && listReq.CustomDestination != null)
                     {
-                        var customSets = await restoreEngine.ListAvailableBackupSetsFromDestinationAsync(
-                            listReq.CustomDestination, listReq.RemoteRoot ?? "", stopToken).ConfigureAwait(false);
+                        var customSets = (await restoreEngine.ListAvailableBackupSetsFromDestinationAsync(
+                            listReq.CustomDestination, listReq.RemoteRoot ?? "", stopToken).ConfigureAwait(false))
+                            .Select(s => s.ToIpcSummary())
+                            .ToList();
                         return IpcResponse.Ok(msgId, customSets);
                     }
 
@@ -292,7 +296,9 @@ namespace FtpSysPro.Service
                     if (jobForList == null)
                         return IpcResponse.Fail(msgId, "Job not found");
 
-                    var sets = await restoreEngine.ListAvailableBackupSetsAsync(jobForList, stopToken).ConfigureAwait(false);
+                    var sets = (await restoreEngine.ListAvailableBackupSetsAsync(jobForList, stopToken).ConfigureAwait(false))
+                        .Select(s => s.ToIpcSummary())
+                        .ToList();
                     return IpcResponse.Ok(msgId, sets);
 
                 case IpcActions.Restore:

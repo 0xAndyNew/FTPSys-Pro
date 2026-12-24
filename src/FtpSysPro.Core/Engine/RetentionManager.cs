@@ -50,7 +50,7 @@ namespace FtpSysPro.Core.Engine
             var localLookup = new Dictionary<string, BackupSetManifest>(StringComparer.OrdinalIgnoreCase);
             if (_configStore != null && !string.IsNullOrEmpty(_jobId))
             {
-                foreach (var lm in _configStore.LoadLocalManifests(_jobId))
+                foreach (var lm in _configStore.LoadLocalManifestSummaries(_jobId))
                 {
                     if (!string.IsNullOrEmpty(lm.BackupSetId))
                         localLookup[lm.BackupSetId] = lm;

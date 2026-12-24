@@ -3,7 +3,7 @@
 
 #define MyAppName "FTPSys Pro"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.9"
+  #define MyAppVersion "1.4.10"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish\win-x64"

@@ -1165,7 +1165,7 @@ namespace FtpSysPro.Manager.UI
                     {
                         Action = IpcActions.ListBackupSets,
                         PayloadJson = JsonConvert.SerializeObject(req)
-                    }, 10000, ct);
+                    }, 30000, ct);
 
                     if (resp != null && resp.Success)
                     {

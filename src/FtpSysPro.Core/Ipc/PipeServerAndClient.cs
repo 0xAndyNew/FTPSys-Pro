@@ -319,7 +319,16 @@ namespace FtpSysPro.Core.Ipc
                         }
 
                         var respJson = JsonConvert.SerializeObject(resp);
-                        await WriteLineWithTimeoutAsync(pipe, respJson, cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            await WriteLineWithTimeoutAsync(pipe, respJson, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (InvalidOperationException ex)
+                        {
+                            Log.Warning("[PipeServer] IPC response for action '{Action}' exceeded size limit: {Message}", msg.Action, ex.Message);
+                            var fallbackResp = IpcResponse.Fail(msgId, ex.Message);
+                            await WriteLineWithTimeoutAsync(pipe, JsonConvert.SerializeObject(fallbackResp), cancellationToken).ConfigureAwait(false);
+                        }
                     }
                 }
                 catch (InvalidDataException ex)

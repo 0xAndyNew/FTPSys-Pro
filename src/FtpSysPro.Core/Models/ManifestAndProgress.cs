@@ -47,6 +47,54 @@ namespace FtpSysPro.Core.Models
 
         [JsonIgnore]
         public TimeSpan Duration => EndTimeUtc > StartTimeUtc ? EndTimeUtc - StartTimeUtc : TimeSpan.Zero;
+
+        /// <summary>
+        /// Creates a compact IPC-safe copy with true counts preserved and Warnings/Errors capped
+        /// so huge runs with thousands of file warnings never exceed the Named Pipe message size limit.
+        /// </summary>
+        public BackupRunResult ToIpcSummary(int maxDetailEntries = 100)
+        {
+            var copy = new BackupRunResult
+            {
+                RunId = RunId,
+                JobId = JobId,
+                JobName = JobName,
+                BackupType = BackupType,
+                StartTimeUtc = StartTimeUtc,
+                EndTimeUtc = EndTimeUtc,
+                Status = Status,
+                Message = Message,
+                ScannedFiles = ScannedFiles,
+                ScannedBytes = ScannedBytes,
+                BackedUpFiles = BackedUpFiles,
+                BackedUpBytes = BackedUpBytes,
+                DeletedFiles = DeletedFiles,
+                WarningCount = WarningCount,
+                ErrorCount = ErrorCount,
+                BackupSetName = BackupSetName,
+                ManifestPathOnDestination = ManifestPathOnDestination
+            };
+
+            if (Warnings != null && Warnings.Count > 0)
+            {
+                int take = Math.Min(Warnings.Count, Math.Max(0, maxDetailEntries));
+                for (int i = 0; i < take; i++)
+                    copy.Warnings.Add(Warnings[i]);
+                if (Warnings.Count > take)
+                    copy.Warnings.Add($"... (+{Warnings.Count - take:N0} more warnings; see job log for full details)");
+            }
+
+            if (Errors != null && Errors.Count > 0)
+            {
+                int take = Math.Min(Errors.Count, Math.Max(0, maxDetailEntries));
+                for (int i = 0; i < take; i++)
+                    copy.Errors.Add(Errors[i]);
+                if (Errors.Count > take)
+                    copy.Errors.Add($"... (+{Errors.Count - take:N0} more errors; see job log for full details)");
+            }
+
+            return copy;
+        }
     }
 
     public class BackupSetManifest
@@ -84,6 +132,32 @@ namespace FtpSysPro.Core.Models
 
         public long TotalSizeBytes { get; set; }
         public int FileCount { get; set; }
+
+        /// <summary>
+        /// Returns a lightweight summary manifest without per-file arrays (Files, SnapshotFiles, DeletedRelativePaths)
+        /// for fast listing and safe IPC transmission even on backup sets with 500,000+ files.
+        /// </summary>
+        public BackupSetManifest ToIpcSummary()
+        {
+            return new BackupSetManifest
+            {
+                HasStoredFileCatalog = HasStoredFileCatalog,
+                ManifestVersion = ManifestVersion,
+                BackupSetId = BackupSetId,
+                JobId = JobId,
+                JobName = JobName,
+                BackupType = BackupType,
+                CreatedUtc = CreatedUtc,
+                BaseFullBackupSetId = BaseFullBackupSetId,
+                PreviousBackupSetId = PreviousBackupSetId,
+                IsCompressed = IsCompressed,
+                ArchiveFileName = ArchiveFileName,
+                IsEncrypted = IsEncrypted,
+                RelativeLocation = RelativeLocation,
+                TotalSizeBytes = TotalSizeBytes,
+                FileCount = FileCount > 0 ? FileCount : (Files?.Count ?? 0)
+            };
+        }
     }
 
     public class ManifestFileEntry

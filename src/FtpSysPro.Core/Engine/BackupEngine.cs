@@ -187,7 +187,7 @@ namespace FtpSysPro.Core.Engine
                                  job.Retention.AutoFullAfterIncrementals &&
                                  job.Retention.FullBackupEveryNIncrementals > 0)
                         {
-                            var localManifests = _configStore.LoadLocalManifests(job.Id);
+                            var localManifests = _configStore.LoadLocalManifestSummaries(job.Id);
                             int incrCount = CountIncrementalsInCurrentChain(localManifests, baseFullSetId);
                             if (incrCount >= job.Retention.FullBackupEveryNIncrementals)
                             {

@@ -342,6 +342,89 @@ namespace FtpSysPro.Core.Tests
             Assert.Equal(20, loaded.Count);
         }
 
+        [Fact]
+        public async Task LargeManifest_StreamingSummaryAndListBackupSets_StayCompactForIpc()
+        {
+            var cfgDir = Path.Combine(_tempRoot, "cfg-big-ipc");
+            var dstDir = Path.Combine(_tempRoot, "dst-big-ipc");
+            var jobDir = Path.Combine(dstDir, "MailServerJob");
+            var setId = "MailServerJob_20261224_090127_FULL";
+            Directory.CreateDirectory(Path.Combine(jobDir, setId));
+
+            var store = new ConfigStore(cfgDir);
+            var bigManifest = new BackupSetManifest
+            {
+                BackupSetId = setId,
+                JobId = "mail-job-big",
+                JobName = "MailServerJob",
+                BackupType = BackupType.Full,
+                BaseFullBackupSetId = setId,
+                CreatedUtc = new DateTime(2026, 12, 24, 2, 1, 27, DateTimeKind.Utc),
+                FileCount = 60000,
+                TotalSizeBytes = 184244595632L,
+                IsCompressed = false,
+                IsEncrypted = false
+            };
+
+            // Populate 60,000 file entries (enough to blow past 8 MB raw JSON!)
+            for (int i = 0; i < 60000; i++)
+            {
+                var entry = new ManifestFileEntry
+                {
+                    SourceRoot = @"D:\MDaemon",
+                    RelativePath = $@"Users\domain.com\user{i % 500}\INBOX.IMAP\folder_{i % 20}\msg_{i:D6}.msg",
+                    SizeBytes = 3072,
+                    LastWriteTimeUtc = bigManifest.CreatedUtc,
+                    StoredRelativePath = $@"Users\domain.com\user{i % 500}\INBOX.IMAP\folder_{i % 20}\msg_{i:D6}.msg",
+                    Sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                };
+                bigManifest.Files.Add(entry);
+                bigManifest.SnapshotFiles.Add(entry);
+            }
+
+            store.SaveLocalManifest(bigManifest);
+
+            // Verify raw manifest JSON on disk actually exceeds 8 MB
+            var manifestPath = Path.Combine(cfgDir, "catalog", "mail-job-big", setId + ".manifest.json");
+            Assert.True(new FileInfo(manifestPath).Length > FtpSysPro.Core.Ipc.IpcConstants.MaxMessageChars);
+
+            // 1. Streaming summary reader must preserve metadata and skip Files/SnapshotFiles
+            var summaries = store.LoadLocalManifestSummaries("mail-job-big");
+            var summary = Assert.Single(summaries);
+            Assert.Equal(setId, summary.BackupSetId);
+            Assert.Equal(60000, summary.FileCount);
+            Assert.Equal(184244595632L, summary.TotalSizeBytes);
+            Assert.Equal(BackupType.Full, summary.BackupType);
+            Assert.Empty(summary.Files);
+            Assert.Empty(summary.SnapshotFiles);
+
+            // 2. RestoreEngine.ListAvailableBackupSetsAsync must return compact IPC-safe summaries (< 2 KB)
+            var job = new BackupJob
+            {
+                Id = "mail-job-big",
+                Name = "MailServerJob",
+                Destination = new DestinationConfig { Type = DestinationType.LocalOrUnc, LocalPath = dstDir }
+            };
+            var restoreEngine = new RestoreEngine(store);
+            var listed = await restoreEngine.ListAvailableBackupSetsAsync(job);
+            var item = Assert.Single(listed);
+            Assert.Equal(60000, item.FileCount);
+            Assert.Equal(184244595632L, item.TotalSizeBytes);
+            Assert.Empty(item.Files);
+            Assert.Empty(item.SnapshotFiles);
+
+            var ipcJson = Newtonsoft.Json.JsonConvert.SerializeObject(listed);
+            Assert.True(ipcJson.Length < 2048, $"Expected compact IPC payload (<2 KB), got {ipcJson.Length} chars");
+
+            // 3. BackupRunResult.ToIpcSummary must cap huge warning lists while keeping true WarningCount
+            var hugeRun = new BackupRunResult { JobId = "mail-job-big", WarningCount = 5000 };
+            for (int i = 0; i < 5000; i++)
+                hugeRun.Warnings.Add($"Warning #{i}: sample long message for file path");
+            var compactRun = hugeRun.ToIpcSummary(maxDetailEntries: 50);
+            Assert.Equal(5000, compactRun.WarningCount);
+            Assert.Equal(51, compactRun.Warnings.Count);
+        }
+
         private sealed class TrackingDeleteDestination : IDestination
         {
             private readonly IDestination _inner;

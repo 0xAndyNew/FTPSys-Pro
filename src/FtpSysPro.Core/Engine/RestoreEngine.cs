@@ -82,7 +82,8 @@ namespace FtpSysPro.Core.Engine
             using (var destination = BackupEngine.CreateDestination(job.Destination))
             {
                 var jobRemoteRoot = SanitizeName(job.Name);
-                return await ListAvailableBackupSetsInternalAsync(destination, jobRemoteRoot, job, cancellationToken);
+                var sets = await ListAvailableBackupSetsInternalAsync(destination, jobRemoteRoot, job, cancellationToken, summaryOnly: true);
+                return sets.Select(s => s.ToIpcSummary()).ToList();
             }
         }
 
@@ -95,7 +96,8 @@ namespace FtpSysPro.Core.Engine
 
             using (var destination = BackupEngine.CreateDestination(destinationConfig))
             {
-                return await ListAvailableBackupSetsInternalAsync(destination, remoteRoot ?? "", null, cancellationToken);
+                var sets = await ListAvailableBackupSetsInternalAsync(destination, remoteRoot ?? "", null, cancellationToken, summaryOnly: true);
+                return sets.Select(s => s.ToIpcSummary()).ToList();
             }
         }
 
@@ -103,16 +105,20 @@ namespace FtpSysPro.Core.Engine
             IDestination destination,
             string remoteRoot,
             BackupJob job,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool summaryOnly = false)
         {
             // 1. Discover actual backup sets present on the destination first so pruned/deleted sets never show as phantom items
             var discovered = new List<BackupSetManifest>();
             await ScanDestinationForBackupSetsAsync(destination, remoteRoot ?? "", job, discovered, cancellationToken);
 
-            // 2. Enrich discovered sets with local catalog metadata (Files, DeletedRelativePaths, BaseFullBackupSetId, IsEncrypted)
+            // 2. Enrich discovered sets with local catalog metadata (summary-only streaming when just listing sets)
             if (_configStore != null && job != null && !string.IsNullOrEmpty(job.Id))
             {
-                var localSets = _configStore.LoadLocalManifests(job.Id)
+                var localManifests = summaryOnly
+                    ? _configStore.LoadLocalManifestSummaries(job.Id)
+                    : _configStore.LoadLocalManifests(job.Id);
+                var localSets = localManifests
                     .ToDictionary(s => s.BackupSetId, StringComparer.OrdinalIgnoreCase);
 
                 for (int i = 0; i < discovered.Count; i++)
